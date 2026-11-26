@@ -944,6 +944,9 @@ class CallTranslator(CommonTranslator):
         created and all arguments not bound to any other parameter are put in
         there.
         """
+        for kw in keywords:
+            if kw.arg is None:
+                raise UnsupportedException(kw, 'unpacking a dict into keyword arguments')
         arg_stmts = []
 
         unpacked_args = []
