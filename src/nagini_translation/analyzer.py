@@ -1213,16 +1213,16 @@ class Analyzer(ast.NodeVisitor):
 
     def visit_arguments(self, node: ast.arguments) -> None:
         assert self.current_function is not None
+        if node.posonlyargs:
+            raise UnsupportedException(node.posonlyargs[0], 'positional-only parameters')
         for arg in node.args:
             self.visit(arg, node)
         self.current_function.nargs = len(node.args)
         for kw_only in node.kwonlyargs:
             self.visit(kw_only, node)
-        defaults = node.defaults
-        args = list(self.current_function.args.values())
-        for index in range(len(defaults)):
-            arg = args[index - len(defaults)]
-            arg.default = defaults[index]
+        with_default = node.args[len(node.args) - len(node.defaults):] + node.kwonlyargs
+        for arg, default in zip(with_default, node.defaults + node.kw_defaults):
+            self.current_function.args[arg.arg].default = default
         if node.vararg:
             arg = node.vararg
             annotated_type = self.typeof(arg)
