@@ -112,6 +112,22 @@ def m3_bytes() -> None:
     c = b[-4]
 
 
+def m4_bytes(a: bytes) -> None:
+    Requires(len(a) == 5)
+    b = a[2:100]
+    c = a[2:]
+    assert b == c
+    d = a[-100:]
+    assert d == a
+    e = a[1:-1]
+    f = a[1:4]
+    assert e == f
+    g = a[3:1]
+    assert len(g) == 0
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert False
+
+
 def m_range() -> None:
     a = range(1,6)
     assert a[-2] == 4
