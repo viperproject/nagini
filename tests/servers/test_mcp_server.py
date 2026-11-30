@@ -263,6 +263,22 @@ def test_configure_reload_option_then_verify(service, pass_file, fail_file):
         service.reconfigure(int_bitops_size=original["intBitopsSize"])
 
 
+
+def test_configure_mypy_path_finds_imported_module(service, tmp_path):
+    mcp_server._service = service
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "on_path.py").write_text("def five() -> int:\n    return 5\n")
+    main = tmp_path / "main.py"
+    main.write_text("import on_path\n\n\ndef f() -> int:\n    return on_path.five()\n")
+    original = config.mypy_path
+    try:
+        assert mcp_server.configure({"mypyPath": str(lib)})["mypyPath"] == str(lib)
+        assert asyncio.run(mcp_server.verify_file(str(main)))["success"] is True
+    finally:
+        config.mypy_path = original
+
+
 _TOPLEVEL_ASSERT_SRC = (
     "from nagini_contracts.contracts import *\n\nassert False\n"
 )

@@ -348,7 +348,8 @@ def main() -> None:
         default=config.z3_path)
     parser.add_argument(
         '--mypy-path',
-        help='mypy path',
+        help='directories mypy searches for imported modules, in addition '
+             'to those of MYPYPATH (separated by the path separator)',
         default=config.mypy_path)
     parser.add_argument(
         '--base-dir',

@@ -16,7 +16,7 @@ from mypy.checkexpr import has_any_type
 from mypy.plugin import Plugin
 from mypy.type_visitor import TypeQuery
 from mypy.typevars import fill_typevars_with_any
-from nagini_translation.lib import phases
+from nagini_translation.lib import config, phases
 from nagini_translation.lib.constants import IGNORED_IMPORTS, LITERALS, NATIVE_MODULES
 from nagini_translation.mypy_patches.visitor import TraverserVisitor
 
@@ -461,6 +461,7 @@ class TypeInfo:
         result.export_types = True
         result.preserve_asts = True
         result.warn_no_return = False
+        result.mypy_path = config.mypy_path.split(os.pathsep) if config.mypy_path else []
         # mypy's nodes are matched with those of Python's parser by position
         result.native_parser = False
         # Since we run mypy twice with different options, we use different cache dirs for different configurations,
