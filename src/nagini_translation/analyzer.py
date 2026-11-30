@@ -1127,8 +1127,10 @@ class Analyzer(ast.NodeVisitor):
         lhs_name = tuple(actual_prefix)
         # If it's a type alias marked by mypy
         if lhs_name in self.types.type_aliases:
-            type_name = self.types.type_aliases[lhs_name]
-            aliased_type = self.convert_type(type_name, node)
+            alias = self.types.type_aliases[lhs_name]
+            bounds = {var.name: self.convert_type(var.upper_bound, node)
+                      for var in alias.alias_tvars}
+            aliased_type = self.convert_type(alias.target, node, bounds)
             self.module.classes[name.id] = aliased_type
             is_alias = True
         # If it's a type variable marked by mypy
@@ -1840,7 +1842,8 @@ class Analyzer(ast.NodeVisitor):
                   self.types.is_overloaded_type(mypy_type)):
             return self._convert_callable_type(mypy_type, node)
         elif self.types.is_type_alias_type(mypy_type):
-            return self.convert_type(mypy_type.alias.target, node)
+            return self.convert_type(self.types.expand_type_alias(mypy_type), node,
+                                     bound_type_vars)
         elif self.types.is_partial_type(mypy_type):
             try:
                 partial_type = self.convert_type(mypy_type.type, node)

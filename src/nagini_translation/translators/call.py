@@ -74,6 +74,7 @@ from nagini_translation.lib.typedefs import (
 )
 from nagini_translation.lib.util import (
     get_body_indices,
+    get_callee,
     get_func_name,
     InvalidProgramException,
     OldExpressionCollector,
@@ -1497,7 +1498,7 @@ class CallTranslator(CommonTranslator):
         'statement' flag is set.
         """
 
-        is_name = isinstance(node.func, ast.Name)
+        is_name = isinstance(get_callee(node), ast.Name)
 
         if is_name:
             func_name = get_func_name(node)

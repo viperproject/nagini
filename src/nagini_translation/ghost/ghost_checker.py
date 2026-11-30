@@ -755,10 +755,9 @@ class GhostChecker(ast.NodeVisitor):
             if isinstance(ann.value, (ast.Name, ast.Constant, ast.Attribute)) and \
                     self.check_annotation(ann.value):
                 return True
-            if isinstance(ann.slice, (ast.Name, ast.Constant, ast.Subscript, ast.Attribute)):
-                return self.check_annotation(ann.slice)
-            assert isinstance(ann.slice, (ast.Tuple, ast.List)), f"Unexpected type of {type(ann.slice)}"
-            return self.check_annotations(ann, ann.slice.elts)
+            if isinstance(ann.slice, (ast.Tuple, ast.List)):
+                return self.check_annotations(ann, ann.slice.elts)
+            return self.check_annotation(ann.slice)
 
     def check_annotations(self, ann: annotation_t, sub_anns: List[annotation_t]) -> bool:
         """
@@ -853,8 +852,8 @@ class GhostChecker(ast.NodeVisitor):
 
     def check_call(self, call: ast.Call) -> Tuple[bool, return_info_t]:
         """
-        Checks whether the call is valid in regards to ghost information. We also set the 'is_ghost', 'contains_ghost'
-        and a 'is_pure' flag on the Call node.
+        Checks whether the call is valid in regards to ghost information. We also set the 'is_ghost' and
+        'contains_ghost' flags on the Call node, and on a regular call an 'is_pure' flag.
 
         If the call is valid, we return whether the called function is ghost.
         If the function is regular, we additionally return the ghost information
@@ -1175,8 +1174,8 @@ class GhostChecker(ast.NodeVisitor):
         is_e2_ghost = self.is_ghost(e2)
 
         is_conversion = not is_e1_ghost and is_e2_ghost
-        is_e1_impure_call = isinstance(e1, ast.Call) and not e1.is_pure
-        if allow_conversion and is_conversion and isinstance(e1, ast.AST) and not is_e1_impure_call:
+        if (allow_conversion and is_conversion and isinstance(e1, ast.AST) and
+                not (isinstance(e1, ast.Call) and not e1.is_pure)):
             e1.is_ghost = True
             e1.contains_ghost = True
 

@@ -222,7 +222,7 @@ class TypeVisitor(TraverserVisitor):
         analyzed = getattr(node.rvalue, "analyzed", None)
         if isinstance(analyzed, mypy.nodes.TypeAliasExpr):
             key = tuple(self.prefix + [node.lvalues[0].name])
-            self.type_aliases[key] = analyzed.node.target
+            self.type_aliases[key] = analyzed.node
         elif isinstance(analyzed, mypy.nodes.TypeVarExpr):
             key = tuple(self.prefix + [analyzed.name])
             self.type_vars[key] = (analyzed.upper_bound, analyzed.values)
@@ -706,6 +706,9 @@ class TypeInfo:
 
     def is_type_alias_type(self, type: mypy.types.Type) -> bool:
         return isinstance(type, mypy.types.TypeAliasType)
+
+    def expand_type_alias(self, type: mypy.types.TypeAliasType) -> mypy.types.Type:
+        return mypy.types.get_proper_type(type)
 
     def is_partial_type(self, type: mypy.types.Type) -> bool:
         return isinstance(type, mypy.types.PartialType)

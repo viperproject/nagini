@@ -1621,8 +1621,7 @@ class ProgramTranslator(CommonTranslator):
         domains.append(self.type_factory.create_type_domain(type_funcs,
                                                             type_axioms, ctx))
 
-        if ctx.are_function_constants_used:
-            domains.append(self.create_functions_domain(func_constants, ctx))
+        domains.append(self.create_functions_domain(func_constants, ctx))
         if ctx.are_threading_constants_used:
             domains.append(self.create_method_id_domain(threading_ids_constants, ctx))
             domains.append(self.create_thread_domain(ctx))

@@ -186,10 +186,18 @@ class AssignCollector(ast.NodeVisitor):
         self._track_assign(node.target)
 
 
+def get_callee(call: ast.Call) -> ast.expr:
+    """
+    The called expression; for a generic instantiation, e.g. PSeq[int](), the
+    subscripted one.
+    """
+    return call.func.value if isinstance(call.func, ast.Subscript) else call.func
+
+
 def get_func_name(stmt: ast.AST) -> Optional[str]:
     """
-    Checks if stmt is a function call and returns its name if it is, None
-    otherwise.
+    Checks if stmt is a function call and returns the name of its callee
+    (get_callee) if it is, None otherwise.
     """
     if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
         call = stmt.value
@@ -197,14 +205,13 @@ def get_func_name(stmt: ast.AST) -> Optional[str]:
         call = stmt
     else:
         return None
-    if isinstance(call.func, ast.Name):
-        return call.func.id
-    elif isinstance(call.func, ast.Attribute):
-        return call.func.attr
-    elif isinstance(call.func, ast.Call):
-        return get_func_name(call.func)
-    elif isinstance(call.func, ast.Subscript):
-        return None
+    func = get_callee(call)
+    if isinstance(func, ast.Name):
+        return func.id
+    elif isinstance(func, ast.Attribute):
+        return func.attr
+    elif isinstance(func, ast.Call):
+        return get_func_name(func)
     else:
         raise UnsupportedException(stmt)
 

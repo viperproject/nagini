@@ -1,7 +1,7 @@
 # Any copyright is dedicated to the Public Domain.
 # http://creativecommons.org/publicdomain/zero/1.0/
 
-from typing import Union
+from typing import Dict, List, Optional, Union
 from nagini_contracts.contracts import *
 
 
@@ -112,3 +112,13 @@ class MB:
 def umm(y: Union[None, MA, MB]) -> int:
     Requires(False)
     return y.x
+
+
+def bar_union_arguments(n: int | None, d: Dict[str, int | None], k: str) -> Optional[int]:
+    Requires(Acc(dict_pred(d)) and k in d)
+    xs: List[int | None] = []
+    xs.append(n)
+    assert len(xs) == 1
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert xs[0] is not None
+    return d[k]
