@@ -16,7 +16,6 @@ job while the others keep running.
 
 import os
 import threading
-import time
 
 import pytest
 
@@ -45,17 +44,6 @@ def concurrent_service(service):
     if not service._can_run_concurrently(arp=False):
         pytest.skip("ViperServer concurrent path not available")
     return service
-
-
-def _wait_until_in_flight(service, tokens, timeout=180):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        with service._jobs_lock:
-            current = set(service._jobs)
-        if set(tokens) <= current:
-            return True
-        time.sleep(0.05)
-    return False
 
 
 def test_two_jobs_run_concurrently_and_both_succeed(concurrent_service,
@@ -107,7 +95,8 @@ def erroring_programs(tmp_path):
     return {"post": str(post), "mid": str(middle), "assert": str(asrt)}
 
 
-def test_abandon_stops_a_job_running_or_not_yet_submitted(concurrent_service, heavy_copies):
+def test_abandon_stops_a_job_running_or_not_yet_submitted(concurrent_service, heavy_copies,
+                                                          wait_until_in_flight):
     results = {}
 
     def run(token, path):
@@ -115,7 +104,7 @@ def test_abandon_stops_a_job_running_or_not_yet_submitted(concurrent_service, he
 
     running = threading.Thread(target=run, args=("running", heavy_copies[0]))
     running.start()
-    assert _wait_until_in_flight(concurrent_service, ["running"]), "job did not start in time"
+    assert wait_until_in_flight(["running"]), "job did not start in time"
     concurrent_service.abandon("running")
     # Given up before its job exists: stopped as the job is submitted.
     concurrent_service.abandon("early")
@@ -132,7 +121,7 @@ def test_abandon_stops_a_job_running_or_not_yet_submitted(concurrent_service, he
 
 
 def test_three_jobs_cancel_middle_distinct_errors_backtranslate(
-        concurrent_service, erroring_programs):
+        concurrent_service, erroring_programs, wait_until_in_flight):
     # Three concurrent jobs: two different failing programs and a heavy correct
     # one in the middle that we cancel. This checks that error back-translation
     # stays correct under concurrency (each job's errors map to its own source,
@@ -149,7 +138,7 @@ def test_three_jobs_cancel_middle_distinct_errors_backtranslate(
         t.start()
 
     # Cancel the middle job once it is in flight; the other two keep verifying.
-    assert _wait_until_in_flight(concurrent_service, ["mid"]), \
+    assert wait_until_in_flight(["mid"]), \
         "middle job did not start in time"
     concurrent_service.cancel(job_token="mid")
 
@@ -256,7 +245,7 @@ def test_reconfigure_sif_changes_low_semantics(service, tmp_path):
 
 
 def test_reconfigure_during_concurrent_verification_backtranslates(
-        concurrent_service, erroring_programs):
+        concurrent_service, erroring_programs, wait_until_in_flight):
     # Reconfigure (with a resources reload) *while* several jobs are in flight,
     # and check that those already-submitted jobs still back-translate their own
     # errors correctly.
@@ -272,8 +261,7 @@ def test_reconfigure_during_concurrent_verification_backtranslates(
     for t in threads:
         t.start()
     try:
-        assert _wait_until_in_flight(concurrent_service,
-                                     ["post", "mid", "assert"]), \
+        assert wait_until_in_flight(["post", "mid", "assert"]), \
             "jobs did not all start in time"
         # Reload-triggering change mid-flight.
         assert concurrent_service.reconfigure(int_bitops_size=16)["intBitopsSize"] == 16

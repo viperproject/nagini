@@ -17,6 +17,8 @@ skipped rather than failed. Run them with::
 """
 
 
+import time
+
 import pytest
 
 
@@ -67,6 +69,22 @@ def service():
         svc.shutdown()
     except Exception:
         pass
+
+
+@pytest.fixture
+def wait_until_in_flight(service):
+    """Waits until the service has submitted the jobs of the given tokens to
+    the backend; False if they are not all there before the timeout."""
+    def wait(tokens, timeout=180):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with service._jobs_lock:
+                current = set(service._jobs)
+            if set(tokens) <= current:
+                return True
+            time.sleep(0.05)
+        return False
+    return wait
 
 
 @pytest.fixture

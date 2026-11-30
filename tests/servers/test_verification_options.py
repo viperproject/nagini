@@ -11,7 +11,6 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 backend arguments, and include_viper."""
 
 import threading
-import time
 
 import pytest
 
@@ -228,20 +227,22 @@ def test_timeout_says_how_far_each_member_got(service, tmp_path):
         "postcondition.violated:assertion.false"]
 
 
-def test_a_request_with_other_backend_options_is_refused(service, tmp_path):
+def test_a_request_with_other_backend_options_is_refused(service, tmp_path,
+                                                        wait_until_in_flight):
     # Silicon's configuration is process-global: a job started next to one with
     # other options would change that job's per-check budget mid-run.
     slow = _write(tmp_path, "gate_slow.py", _SLOW_THEN_FAILING_SRC)
     quick = _write(tmp_path, "gate_quick.py", _QUICK_FAILING_SRC)
     results = {}
 
-    def run(path, budget):
+    def run(path, budget, token=None):
         results[path] = service.verify(path, viper_args=[
-            "--assertTimeout=%d" % budget, "--smtStateOnError", "--disableCaching"])
+            "--assertTimeout=%d" % budget, "--smtStateOnError", "--disableCaching"],
+            job_token=token)
 
-    first = threading.Thread(target=run, args=(slow, 5000))
+    first = threading.Thread(target=run, args=(slow, 5000, "slow"))
     first.start()
-    time.sleep(3)  # the slow job is verifying when the quick one arrives
+    assert wait_until_in_flight(["slow"]), "the slow job did not start in time"
     with pytest.raises(Refused):
         run(quick, 500)
     run(quick, 5000)  # the same options run beside it

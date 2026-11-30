@@ -14,9 +14,9 @@ def index(s: str) -> None:
     assert t[1] == "c"
 
 
-def index_out_of_range(s: str) -> str:
+def index_out_of_range(s: str) -> None:
     #:: ExpectedOutput(application.precondition:assertion.false)
-    return s[0]
+    t = s[0]
 
 
 def slices(s: str) -> None:
