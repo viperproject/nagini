@@ -155,6 +155,19 @@ def test_verify_snippet_inline_failure(service, fail_src):
     assert any("postcondition" in d["code"] for d in result["diagnostics"])
 
 
+def test_library_precondition_failure_reports_its_message(service):
+    mcp_server._service = service
+    src = (
+        "def f() -> None:\n"
+        "    l = [1, 2, 3]\n"
+        "    del l[-1]\n"
+    )
+    result = asyncio.run(mcp_server.verify_snippet(src))
+    [diag] = result["diagnostics"]
+    assert diag["code"] == "call.precondition:assertion.false"
+    assert diag["reason"] == "List index may be negative."
+
+
 def test_flush_cache_and_cancel_are_callable(service):
     mcp_server._service = service
     assert mcp_server.flush_cache() == {"flushed": True}

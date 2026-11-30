@@ -8,7 +8,9 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """Wrappers for Scala error objects."""
 
 
-from typing import Any, List
+from typing import Any, List, Optional
+
+import jpype
 
 from nagini_translation.lib.errors.messages import ERRORS, REASONS, VAGUE_REASONS
 from nagini_translation.lib.errors.rules import Rules
@@ -35,6 +37,16 @@ def format_translation_error(ide_mode: bool, file: str, message: str,
         return '{0}:{1}:{2}:{3}:{4}: error: {5}'.format(
             file, line, col + 1, line_end, col_end + 1, message)
     return '{0} ({1}@{2}.{3})'.format(message, file, line, col)
+
+
+def annotation(node: 'ast.Node', key: str) -> Optional[str]:
+    """The first value of the node's annotation with the given key, if it has one."""
+    annotation_info = jpype.JClass('viper.silver.ast.AnnotationInfo')
+    tag = jpype.JClass('scala.reflect.ClassTag').apply(annotation_info)
+    info = node.info().getUniqueInfo(tag)
+    if info.isDefined() and info.get().values().contains(key):
+        return str(info.get().values().get(key).get().head())
+    return None
 
 
 class Position:
@@ -117,9 +129,9 @@ class Reason:
         """
         reason = self._reason_string or self._node
         if reason is None and self.identifier in VAGUE_REASONS:
-            if (self.offending_node.info().getClass().getSimpleName() == "AnnotationInfo" and
-                    self.offending_node.info().values().contains("error")):
-                return self.offending_node.info().values().get("error").get().head()
+            error = annotation(self.offending_node, 'error')
+            if error is not None:
+                return error
             elif not show_viper_reason:
                 return VAGUE_REASONS[self.identifier]
             else:
