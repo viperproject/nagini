@@ -745,6 +745,8 @@ def _get_subscript_type(value_type: PythonType, module: PythonModule,
                 return common_supertype(value_type.type_args)
         else:
             return common_supertype(value_type.type_args)
+    elif isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+        return value_type
     elif value_type.name == LIST_TYPE:
         return value_type.type_args[0]
     elif value_type.name == SET_TYPE:

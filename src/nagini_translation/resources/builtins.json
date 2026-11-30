@@ -745,7 +745,7 @@
         },
         "__getitem_slice__": {
             "args": ["bytes", "slice"],
-            "type": "int",
+            "type": "bytes",
             "display_name": "__getitem__"
         },
         "__getitem__": {
