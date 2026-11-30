@@ -1350,5 +1350,21 @@
             "MustTerminate": true
         }
     }
+},
+"modules": {
+    "random": {
+        "methods": {
+            "seed": {
+                "args": ["object"],
+                "type": null,
+                "MustTerminate": true
+            },
+            "randrange": {
+                "args": ["int", "int"],
+                "type": "int",
+                "MustTerminate": true
+            }
+        }
+    }
 }
 }

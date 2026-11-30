@@ -17,7 +17,7 @@ from mypy.plugin import Plugin
 from mypy.type_visitor import TypeQuery
 from mypy.typevars import fill_typevars_with_any
 from nagini_translation.lib import phases
-from nagini_translation.lib.constants import IGNORED_IMPORTS, LITERALS
+from nagini_translation.lib.constants import IGNORED_IMPORTS, LITERALS, NATIVE_MODULES
 from nagini_translation.mypy_patches.visitor import TraverserVisitor
 
 from nagini_translation.lib.util import (
@@ -528,8 +528,8 @@ class TypeInfo:
 
     def _imported(self, result) -> List[str]:
         """The main module of the given mypy build and every module it
-        transitively imports, except IGNORED_IMPORTS and what only those
-        import."""
+        transitively imports, except IGNORED_IMPORTS and NATIVE_MODULES and what
+        only those import."""
         names = [next(iter(result.graph))]
         for name in names:
             state = result.graph[name]
@@ -539,6 +539,7 @@ class TypeInfo:
                 if (state.priorities.get(dep_name) != mypy.build.PRI_INDIRECT
                         and dep_name in result.graph
                         and dep_name not in IGNORED_IMPORTS
+                        and dep_name not in NATIVE_MODULES
                         and dep_name not in names):
                     names.append(dep_name)
         return names

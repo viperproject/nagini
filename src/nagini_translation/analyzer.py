@@ -42,6 +42,7 @@ from nagini_translation.lib.program_nodes import (
     Exit,
     GenericType,
     MethodType,
+    NativeModule,
     OptionalType,
     ProgramNodeFactory,
     PythonClass,
@@ -111,6 +112,7 @@ class Analyzer(ast.NodeVisitor):
         self.module_paths = [os.path.abspath(path)]
         self.modules = OrderedDict()
         self.modules[os.path.abspath(path)] = self.module
+        self.native_modules = self.global_module.native_modules
         self.asts = {}
         self.sources = {}  # file -> its text as parsed
         # Are we defining an IOExists block?
@@ -199,6 +201,10 @@ class Analyzer(ast.NodeVisitor):
                     module_name = name.name
                     if module_name in IGNORED_IMPORTS:
                         continue
+                    if module_name in self.native_modules:
+                        self.module.namespaces[name.asname or module_name] = \
+                            self.native_modules[module_name]
+                        continue
                     redefined_name = name.asname
                     if not redefined_name:
                         redefined_name = module_name
@@ -210,6 +216,14 @@ class Analyzer(ast.NodeVisitor):
             elif isinstance(stmt, ast.ImportFrom):
                 module_name = self.module.get_relative_import_name(stmt.module, stmt.level)
                 if module_name in IGNORED_IMPORTS:
+                    continue
+                if module_name in self.native_modules:
+                    native = self.native_modules[module_name]
+                    if len(stmt.names) == 1 and stmt.names[0].name == '*':
+                        self.module.from_imports.append(native)
+                    else:
+                        self.module.from_imports.append(PythonModuleView(
+                            native, [(n.name, n.asname) for n in stmt.names]))
                     continue
                 if module_name == 'nagini_contracts.io_builtins':
                     path = nagini_contracts.io_builtins.__file__
@@ -314,6 +328,8 @@ class Analyzer(ast.NodeVisitor):
         things, creates some data structures for the translation etc.
         """
         self.module.global_module.process(translator)
+        for module in self.native_modules.values():
+            module.process(translator)
         for module in self.modules.values():
             module.process(translator)
 
@@ -326,14 +342,22 @@ class Analyzer(ast.NodeVisitor):
         """
         # Create global classes first
         for class_name in interface:
-            if class_name == 'global':
+            if class_name in ('global', 'modules'):
                 continue
             cls = self.find_or_create_class(class_name,
                                             module=self.module.global_module)
             cls.interface = True
             cls.defined = True
         for class_name in interface:
-            self._process_interface_class(class_name, interface[class_name])
+            if class_name != 'modules':
+                self._process_interface_class(class_name, interface[class_name])
+        for module_name, if_module in interface['modules'].items():
+            module = NativeModule(self.module.types, self.node_factory, module_name,
+                                  self.module.global_module, None, self.module.sil_names)
+            for method_name, if_method in if_module['methods'].items():
+                self._add_native_silver_method(method_name, if_method, None, False,
+                                               container=module)
+            self.native_modules[module_name] = module
 
     def _process_interface_class(self, class_name: str, if_cls: Dict,
                                  node_factory: ProgramNodeFactory = None):
@@ -376,11 +400,16 @@ class Analyzer(ast.NodeVisitor):
     def _add_native_silver_method(
             self, method_name: str, if_method: Dict[str, Any], cls: PythonClass,
             pure: bool, predicate: bool = False,
-            node_factory: ProgramNodeFactory = None) -> None:
+            node_factory: ProgramNodeFactory = None,
+            container: PythonModule = None) -> None:
+        """Adds a member of a class (``cls``), of a native module (``container``),
+        or else of the global module."""
         if not node_factory:
             node_factory = self.node_factory
+        if not container:
+            container = self.module.global_module
         method = node_factory.create_python_method(
-            method_name, None, cls, self.module.global_module, pure, False, node_factory,
+            method_name, None, cls, container, pure, False, node_factory,
             interface=True, interface_dict=if_method)
         if 'display_name' in if_method:
             method.interface_name = if_method['display_name']
@@ -397,7 +426,7 @@ class Analyzer(ast.NodeVisitor):
                                                     self.module.global_module)
         if if_method.get('generic_type'):
             method.generic_type = if_method['generic_type']
-        cont = cls if cls else self.module.global_module
+        cont = cls if cls else container
         if predicate:
             cont.predicates[method_name] = method
         elif pure:
@@ -899,7 +928,7 @@ class Analyzer(ast.NodeVisitor):
         """
         Visits the given module if it hasn't already been visited.
         """
-        if module_name in IGNORED_IMPORTS:
+        if module_name in IGNORED_IMPORTS or module_name in self.native_modules:
             return
         module = self.find_module(module_name)
 
@@ -931,7 +960,7 @@ class Analyzer(ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom):
         module_name = self.module.get_relative_import_name(node.module, node.level)
 
-        if module_name in IGNORED_IMPORTS:
+        if module_name in IGNORED_IMPORTS or module_name in self.native_modules:
             return
         imp_mod = self.find_module(module_name)
         if imp_mod is not None:

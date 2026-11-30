@@ -795,10 +795,10 @@ class CallTranslator(CommonTranslator):
                 target.name + '_res', target.type, self.translator)
             targets.append(result_var.ref())
         defined_check = []
-        if target.module is not target.module.global_module:
+        if target.module is not target.module.global_module and not target.interface:
             # Mark the current function as depending on the called method. If we're in
             # a global context, assert that the called method and its dependencies are
-            # defined.
+            # defined. What is modeled in Silver is defined before any code runs.
             self._add_dependencies(node.func, target, ctx)
             if self.is_main_method(ctx) and not target.cls:
                 defined_check = self.assert_global_defined(target, ctx.module, node.func,
@@ -870,8 +870,10 @@ class CallTranslator(CommonTranslator):
             # Method called on an object
             receiver_class = self.get_type(node.func.value, ctx)
             # When receiver's type is union, a method call have multiple
-            # targets, therefore None is returned in such cases
-            if isinstance(receiver_class, UnionType):
+            # targets, therefore None is returned in such cases; a module's
+            # member that get_target does not find is a native module's that
+            # is not modeled
+            if isinstance(receiver_class, (UnionType, PythonModule)):
                 return None
             target = receiver_class.get_predicate(node.func.attr)
             if not target:

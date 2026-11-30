@@ -160,6 +160,7 @@ class PythonModule(PythonScope, ContainerInterface, PythonStatementContainer):
         self.global_vars = OrderedDict()
         self.namespaces = OrderedDict()
         self.global_module = global_module
+        self.native_modules = OrderedDict()  # name -> NativeModule, of the global module
         self.type_prefix = type_prefix
         self.from_imports = []
         self.node_factory = node_factory
@@ -325,6 +326,18 @@ class PythonModule(PythonScope, ContainerInterface, PythonStatementContainer):
         dicts = [self.classes,  self.functions, self.global_vars, self.methods,
                  self.predicates, self.io_operations, self.namespaces]
         return CombinedDict([], dicts)
+
+
+class NativeModule(PythonModule):
+    """
+    A module whose methods are modeled in Silver (builtins.json, ``modules``). It
+    has no file and no statements; the Silver name of a method is the module's
+    name and the method's, as in a class.
+    """
+
+    def process(self, translator: 'Translator') -> None:
+        for name, method in self.methods.items():
+            method.process(self.get_fresh_name(self.type_prefix + '_' + name), translator)
 
 
 class PythonNode:

@@ -16,6 +16,7 @@ from nagini_translation.lib.constants import (
     BYTEARRAY_TYPE,
     IGNORED_IMPORTS,
     IGNORED_MODULE_NAMES,
+    NATIVE_MODULES,
     INT_TYPE,
     LIST_TYPE,
     MAY_SET_PRED,
@@ -215,21 +216,25 @@ class StatementTranslator(CommonTranslator):
             if not isinstance(imported, PythonModule):
                 imported = imported.original_module
             if (imported.type_prefix == imported_module or
-                    imported.file.startswith(imported_module)):
+                    imported.file is not None and imported.file.startswith(imported_module)):
                 mod = imported
                 break
         else:
             assert node.module in IGNORED_IMPORTS
+        # A native module has no statements, and its members are defined.
+        executed = node.module not in IGNORED_IMPORTS and imported_module not in NATIVE_MODULES
 
-        if node.module not in IGNORED_IMPORTS:
+        if executed:
             stmts.append(self._execute_module_statements(mod, node, ctx))
 
         import_all = False
         imported_names = []
 
         if len(node.names) == 1 and node.names[0].name == '*':
-            if node.module not in IGNORED_IMPORTS:
+            if executed:
                 import_all = True
+            elif imported_module in NATIVE_MODULES:
+                imported_names.extend([(n, n) for n in mod.methods])
             else:
                 imported_names.extend([(n, n) for n in IGNORED_MODULE_NAMES[node.module]])
 
@@ -261,7 +266,7 @@ class StatementTranslator(CommonTranslator):
                     continue
                 msg = 'name "' + name + '" is defined in imported module'
                 pos = self.to_position(node, ctx, error_string=msg)
-                if node.module not in IGNORED_IMPORTS:
+                if executed:
                     name_int = self.viper.IntLit(self._get_string_value(name), pos, info)
                     exists_in_other = self._is_defined(name_int, imported.names_var[1],
                                                        pos, info)
@@ -302,7 +307,7 @@ class StatementTranslator(CommonTranslator):
         pos = self.to_position(node, ctx)
         info = self.no_info(ctx)
         for name in node.names:
-            if name.name in IGNORED_IMPORTS:
+            if name.name in IGNORED_IMPORTS or name.name in NATIVE_MODULES:
                 continue
             imported_name = name.asname if name.asname else name.name
             stmts.extend(self._import_module_by_name(imported_name, node, ctx))

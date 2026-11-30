@@ -6,6 +6,8 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
 import ast
+import json
+import os
 
 DEFAULT_CLIENT_SOCKET = "tcp://localhost:5555"
 # Bind to loopback only so the server is not reachable from the network.
@@ -413,6 +415,13 @@ IGNORED_IMPORTS = {'__future__',
                    'typing',
                    'typing_extensions'
                    }
+
+# The modules whose members are modeled in Silver, as builtins.json declares them under
+# `modules`: an import binds those members, and the module's own file is neither checked
+# nor translated.
+with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'resources',
+                       'builtins.json')) as _builtins:
+    NATIVE_MODULES = frozenset(json.load(_builtins)['modules'])
 
 IGNORED_MODULE_NAMES = {
     '_importlib_modulespec': [],
