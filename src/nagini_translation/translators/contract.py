@@ -11,6 +11,7 @@ import copy
 from nagini_contracts.contracts import CONTRACT_WRAPPER_FUNCS
 from nagini_translation.lib.constants import (
     BOOL_TYPE,
+    BUILTIN_PREDICATE_FIELDS,
     BUILTIN_PREDICATES,
     GET_ARG_FUNC,
     GET_OLD_FUNC,
@@ -141,21 +142,16 @@ class ContractTranslator(CommonTranslator):
     def translate_builtin_predicate(self, node: ast.Call, perm: Expr,
                                     args: List[Expr], ctx: Context) -> Expr:
         name = node.func.id
-        seq_int = self.viper.SeqType(self.viper.Int)
-        seq_ref = self.viper.SeqType(self.viper.Ref)
-        set_ref = self.viper.SetType(self.viper.Ref)
-        map_ref_ref = self.viper.MapType(self.viper.Ref, self.viper.Ref)
         pos = self.to_position(node, ctx)
-        if name == 'list_pred':
-            # field list_acc : Seq[Ref]
-            return self._get_field_perm('list_acc', seq_ref, perm, args[0], pos, ctx)
-        elif name == 'set_pred':
-            # field set_acc : Set[Ref]
-            return self._get_field_perm('set_acc', set_ref, perm, args[0], pos, ctx)
-        elif name == 'dict_pred':
-            return self._get_field_perm('dict_acc', map_ref_ref, perm, args[0], pos, ctx)
-        elif name == 'bytearray_pred':
-            return self._get_field_perm('bytearray_acc', seq_int, perm, args[0], pos, ctx)
+        if name in BUILTIN_PREDICATE_FIELDS:
+            field_types = {
+                'list_pred': self.viper.SeqType(self.viper.Ref),
+                'set_pred': self.viper.SetType(self.viper.Ref),
+                'dict_pred': self.viper.MapType(self.viper.Ref, self.viper.Ref),
+                'bytearray_pred': self.viper.SeqType(self.viper.Int),
+            }
+            return self._get_field_perm(BUILTIN_PREDICATE_FIELDS[name], field_types[name],
+                                        perm, args[0], pos, ctx)
         elif name == 'MayStart':
             return self.translate_may_start(node, args, perm, ctx)
         elif name == 'ThreadPost':

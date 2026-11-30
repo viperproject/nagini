@@ -44,7 +44,16 @@ EXTENDABLE_BUILTINS = [
 
 THREADING = ['Thread']
 
-BUILTIN_PREDICATES = ['list_pred', 'set_pred', 'dict_pred', 'bytearray_pred', 'MayStart', 'ThreadPost']
+# The built-in predicates that stand for the permission to a field of the
+# library, with that field.
+BUILTIN_PREDICATE_FIELDS = {
+    'list_pred': 'list_acc',
+    'set_pred': 'set_acc',
+    'dict_pred': 'dict_acc',
+    'bytearray_pred': 'bytearray_acc',
+}
+
+BUILTIN_PREDICATES = list(BUILTIN_PREDICATE_FIELDS) + ['MayStart', 'ThreadPost']
 
 FUNCTION_DOMAIN_NAME = 'Function'
 

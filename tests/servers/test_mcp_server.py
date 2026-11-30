@@ -156,24 +156,42 @@ def test_verify_snippet_inline_failure(service, fail_src):
     assert any("postcondition" in d["code"] for d in result["diagnostics"])
 
 
-def test_library_precondition_failure_reports_its_message_unless_plain(service):
-    mcp_server._service = service
-    src = (
-        "def f() -> None:\n"
-        "    l = [1, 2, 3]\n"
-        "    del l[-1]\n"
-    )
-    [diag] = asyncio.run(mcp_server.verify_snippet(src))["diagnostics"]
-    assert diag["code"] == "call.precondition:assertion.false"
-    assert diag["reason"] == "List index may be negative."
-    assert os.path.basename(diag["reasonFile"]) == "list.sil"
+def _full_and_plain(src):
+    """The one diagnostic of the snippet, with full and with plain diagnostics."""
+    [full] = asyncio.run(mcp_server.verify_snippet(src))["diagnostics"]
     config.plain_diagnostics = True
     try:
         [plain] = asyncio.run(mcp_server.verify_snippet(src))["diagnostics"]
     finally:
         config.plain_diagnostics = False
-    assert plain["code"] == diag["code"]
+    assert plain["code"] == full["code"]
+    return full, plain
+
+
+def test_library_precondition_failure_reports_its_message_unless_plain(service):
+    mcp_server._service = service
+    full, plain = _full_and_plain(
+        "def f() -> None:\n"
+        "    l = [1, 2, 3]\n"
+        "    del l[-1]\n")
+    assert full["code"] == "call.precondition:assertion.false"
+    assert full["reason"] == "List index may be negative."
+    assert os.path.basename(full["reasonFile"]) == "list.sil"
     assert plain["reason"] == ""
+
+
+def test_library_permission_failure_names_the_access_unless_plain(service):
+    mcp_server._service = service
+    full, plain = _full_and_plain(
+        "from typing import List\n"
+        "from nagini_contracts.contracts import *\n\n"
+        "def f(a: List[int], b: List[int]) -> None:\n"
+        "    Requires(Acc(list_pred(a)) and Acc(list_pred(b), 1/200))\n"
+        "    a.extend(b)\n")
+    assert full["code"] == "call.precondition:insufficient.permission"
+    assert full["reason"] == ("There might be insufficient permission: "
+                              "list_extend requires Acc(list_pred(other), 1/100).")
+    assert plain["reason"] == "There might be insufficient permission."
 
 
 def test_translation_error_in_an_imported_module_names_its_file(service, tmp_path):

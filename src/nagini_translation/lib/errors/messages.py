@@ -216,6 +216,10 @@ REASONS = {
         lambda n: 'Assertion definitely holds.'
 }
 
+# The reason of missing permission for a clause of a library method: the
+# method and the access it requires, e.g. Acc(list_pred(other), 1/100).
+REQUIRED_PERMISSION = 'There might be insufficient permission: {method} requires {access}.'
+
 VAGUE_REASONS = {
     'assertion.false': '',
     'receiver.null': 'Receiver might be null.',
