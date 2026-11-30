@@ -1,6 +1,8 @@
 # Any copyright is dedicated to the Public Domain.
 # http://creativecommons.org/publicdomain/zero/1.0/
 
+from typing import List
+
 from nagini_contracts.contracts import *
 
 class Container:
@@ -129,3 +131,13 @@ def none_client_3(c: Container) -> None:
 def none_client_4(c: Container) -> None:
     #:: ExpectedOutput(application.precondition:insufficient.permission)
     a = c.needs_field_full()
+
+
+def wildcard_conjunct_client(c: Container, xs: List[int]) -> None:
+    Requires(Acc(c.v) and Wildcard(c.P()) and Wildcard(list_pred(xs)))
+    Requires(len(xs) > 0)
+    c.v = 2
+    a = c.needs_pred()
+    b = xs[0]
+    #:: ExpectedOutput(call.precondition:insufficient.permission)
+    xs.append(1)
