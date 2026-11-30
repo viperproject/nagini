@@ -426,7 +426,7 @@ function int___floordiv__(self: Int, other: Int): Int
     decreases _
     requires @error("Divisor may be zero.")(other != 0)
 {
-    self \ other
+    other > 0 ? self \ other : (-self) \ (-other)
 }
 
 function int___truediv__(self: Int, other: Int): Ref
@@ -439,7 +439,7 @@ function int___mod__(self: Int, other: Int): Int
     decreases _
     requires other != 0
 {
-    self % other
+    other > 0 ? self % other : -((-self) % (-other))
 }
 
 function int___pos__(self: Ref): Ref
