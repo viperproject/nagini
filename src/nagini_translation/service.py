@@ -17,7 +17,6 @@ servers build on; it can also be reused by the existing ZMQ server.
 
 
 import argparse
-import ast
 import contextlib
 import glob
 import hashlib
@@ -40,10 +39,9 @@ from nagini_translation import session_log
 from nagini_translation.lib import config, phases
 from nagini_translation.lib.errors import error_manager
 from nagini_translation.lib.errors import messages
-from nagini_translation.lib.errors.messages import invalid_program_message
 
 from nagini_translation.lib.jvmaccess import JVM
-from nagini_translation.lib.typeinfo import TypeException, type_error
+from nagini_translation.lib.typeinfo import TypeException
 from nagini_translation.lib.util import (
     ConsistencyException,
     InvalidProgramException,
@@ -52,6 +50,7 @@ from nagini_translation.lib.util import (
 from nagini_translation.main import (
     load_sil_files,
     translate,
+    translation_errors,
     verify as verify_program,
 )
 from nagini_translation.verifier import (Failure, merge_viper_args, option_groups,
@@ -79,6 +78,7 @@ class Diagnostic:
     source: str = 'nagini'
     reason: Optional[str] = None
     reason_position: Optional[Tuple[int, int]] = None
+    reason_file: Optional[str] = None
     vias: List[Tuple[str, str]] = field(default_factory=list)
     counterexample: Optional[str] = None
     branch_conditions: List[str] = field(default_factory=list)
@@ -99,6 +99,7 @@ class Diagnostic:
             'message': self.message,
             'reason': self.reason,
             'reasonPosition': self.reason_position,
+            'reasonFile': self.reason_file,
             'vias': self.vias,
             'counterexample': self.counterexample,
             'branchConditions': self.branch_conditions,
@@ -1534,8 +1535,9 @@ class VerificationService:
                              or error._vias or [])]
         try:
             reason_pos = (reason.position.line, reason.position.column)
+            reason_file = reason.position.file_name
         except Exception:
-            reason_pos = None
+            reason_pos = reason_file = None
         debug = _debug_payload(error)
         if debug is not None and prog is not None:
             debug['viperExcerpt'] = _viper_excerpt(error, modules, prog)
@@ -1548,6 +1550,7 @@ class VerificationService:
             code=error.full_id,
             reason=reason.string(False) if reason is not None else None,
             reason_position=reason_pos,
+            reason_file=reason_file,
             vias=vias,
             counterexample=(str(error._inputs)
                             if error._inputs is not None else None),
@@ -1568,33 +1571,16 @@ class VerificationService:
         return 'Internal verifier error (see server log).'
 
     def _exception_diagnostics(self, e, path: str) -> List[Diagnostic]:
-        if isinstance(e, (InvalidProgramException, UnsupportedException)):
-            if isinstance(e, InvalidProgramException):
-                code = 'invalid.program'
-                message = ('Invalid program: ' +
-                           invalid_program_message(e.code, e.message))
-            else:
-                code = 'unsupported'
-                detail = e.args[0] if e.args and e.args[0] else ast.unparse(e.node)
-                message = 'Not supported: ' + detail
-            line = getattr(e.node, 'lineno', 1)
-            col = getattr(e.node, 'col_offset', 0)
-            return [Diagnostic(file=path, start_line=line, start_col=col,
-                               end_line=line, end_col=col, message=message,
-                               code=code)]
-        # TypeException
         diagnostics = []
-        for msg in e.messages:
-            error = type_error(msg, path)
-            if error:
-                # a zero-width span where mypy gave no end
-                diagnostics.append(Diagnostic(
-                    file=error.file, start_line=error.line, start_col=error.col,
-                    end_line=error.line if error.end_line is None else error.end_line,
-                    end_col=error.col if error.end_col is None else error.end_col,
-                    message='Type error: ' + error.msg, code='type.error'))
-            else:
-                diagnostics.append(self._point_diagnostic(path, msg, 'type.error'))
+        for error in translation_errors(e, path):
+            # the file's start where the error has no position, a zero-width
+            # span where it has no end
+            line = 1 if error.line is None else error.line
+            diagnostics.append(Diagnostic(
+                file=error.file, start_line=line, start_col=error.col,
+                end_line=line if error.end_line is None else error.end_line,
+                end_col=error.col if error.end_col is None else error.end_col,
+                message=error.message, code=error.code))
         return diagnostics
 
     @staticmethod

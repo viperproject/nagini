@@ -152,8 +152,9 @@ def _to_lsp_diagnostic(d: Diagnostic, uri: str) -> t.Diagnostic:
     related = None
     if d.reason_position is not None:
         rl, rc = d.reason_position
+        reason_uri = uris.from_fs_path(d.reason_file) if d.reason_file else uri
         related = [t.DiagnosticRelatedInformation(
-            location=t.Location(uri=uri, range=t.Range(
+            location=t.Location(uri=reason_uri, range=t.Range(
                 start=t.Position(line=max(rl - 1, 0), character=max(rc, 0)),
                 end=t.Position(line=max(rl - 1, 0), character=max(rc, 0)))),
             message=d.reason or 'reason')]

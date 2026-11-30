@@ -8,7 +8,9 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """Wrappers for Scala error objects."""
 
 
-from typing import Any, List, Optional
+import os
+
+from typing import Any, List, NamedTuple, Optional
 
 import jpype
 
@@ -16,27 +18,41 @@ from nagini_translation.lib.errors.messages import ERRORS, REASONS, VAGUE_REASON
 from nagini_translation.lib.errors.rules import Rules
 
 
-def format_translation_error(ide_mode: bool, file: str, message: str,
-                             line: int, col: int, line_end: int = None,
-                             col_end: int = None) -> str:
-    """Format a translation error (invalid program, unsupported, type error).
-
-    In IDE mode this mirrors the layout produced for verification errors by
-    :meth:`Error.string` (``file:line:col:line_end:col_end: error: message``),
-    so an IDE/LSP frontend can parse translation and verification errors
-    uniformly. ``line`` is 1-based and ``col`` is a 0-based column (the Python
-    AST ``col_offset`` convention, which is also what Nagini stores in Viper
-    positions); IDE mode emits ``col + 1`` to match the columns Viper reports.
-    Without IDE mode the human-readable ``message (file@line.col)`` form is kept.
+class TranslationError(NamedTuple):
     """
-    if ide_mode:
-        if line_end is None:
-            line_end = line
-        if col_end is None:
-            col_end = col
-        return '{0}:{1}:{2}:{3}:{4}: error: {5}'.format(
-            file, line, col + 1, line_end, col_end + 1, message)
-    return '{0} ({1}@{2}.{3})'.format(message, file, line, col)
+    An error that stops the translation (invalid program, unsupported, type
+    error). ``line`` is 1-based and ``col`` a 0-based column (the Python AST
+    ``col_offset`` convention, which is also what Nagini stores in Viper
+    positions); the end is exclusive and there if known. Without a line the
+    error has no position.
+    """
+    file: str
+    line: Optional[int]
+    col: int
+    end_line: Optional[int]
+    end_col: Optional[int]
+    message: str
+    code: str
+
+    def string(self, ide_mode: bool) -> str:
+        """
+        In IDE mode this mirrors the layout produced for verification errors
+        by :meth:`Error.string` (``file:line:col:line_end:col_end: error:
+        message``), so an IDE/LSP frontend can parse translation and
+        verification errors uniformly; it emits ``col + 1`` to match the
+        columns Viper reports. Without IDE mode it is ``message (file@line.col)``
+        with the file's base name, as Viper gives it.
+        """
+        if self.line is None:
+            return self.message
+        if ide_mode:
+            return '{0}:{1}:{2}:{3}:{4}: error: {5}'.format(
+                self.file, self.line, self.col + 1,
+                self.line if self.end_line is None else self.end_line,
+                (self.col if self.end_col is None else self.end_col) + 1,
+                self.message)
+        return '{0} ({1}@{2}.{3})'.format(
+            self.message, os.path.basename(self.file), self.line, self.col)
 
 
 def annotation(node: 'ast.Node', key: str) -> Optional[str]:

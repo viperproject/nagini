@@ -74,11 +74,11 @@ from nagini_translation.lib.util import (
     is_type_checking,
     is_type_checking_block,
     isStr,
+    set_positions,
     TYPE_CHECKING_USE,
     typed_statements,
     unsupported_under_type_checking,
     UnsupportedException,
-    use_char_columns,
 )
 from nagini_translation.lib.views import PythonModuleView
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
@@ -188,7 +188,7 @@ class Analyzer(ast.NodeVisitor):
             # An invalid type comment must not prevent us from analyzing the
             # program; mypy reports the problem anyway.
             parse_result = ast.parse(text)
-        use_char_columns(parse_result, text)
+        set_positions(parse_result, text, abs_path)
         self.modules[abs_path].node = parse_result
         self.asts[abs_path] = parse_result
         self.sources[abs_path] = text

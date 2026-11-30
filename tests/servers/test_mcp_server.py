@@ -166,6 +166,27 @@ def test_library_precondition_failure_reports_its_message(service):
     [diag] = result["diagnostics"]
     assert diag["code"] == "call.precondition:assertion.false"
     assert diag["reason"] == "List index may be negative."
+    assert os.path.basename(diag["reasonFile"]) == "list.sil"
+
+
+def test_translation_error_in_an_imported_module_names_its_file(service, tmp_path):
+    mcp_server._service = service
+    helper = tmp_path / "helper.py"
+    helper.write_text(
+        "def total(xs: list[int]) -> int:\n"
+        "    s = 0\n\n\n"
+        "    async def inner() -> None:\n"
+        "        pass\n"
+        "    return s\n")
+    main = tmp_path / "main.py"
+    main.write_text(
+        "from helper import total\n\n\n"
+        "def main() -> int:\n"
+        "    return total([1])\n")
+    result = asyncio.run(mcp_server.verify_file(str(main), base_dir=str(tmp_path)))
+    [diag] = result["diagnostics"]
+    assert diag["code"] == "unsupported"
+    assert (diag["file"], diag["startLine"], diag["endLine"]) == (str(helper), 5, 6)
 
 
 def test_flush_cache_and_cancel_are_callable(service):

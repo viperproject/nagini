@@ -236,13 +236,16 @@ def char_columns(source: str) -> Callable[[int, int], int]:
     return char_column
 
 
-def use_char_columns(tree: ast.AST, source: str) -> None:
+def set_positions(tree: ast.AST, source: str, file: str) -> None:
     """
-    Converts the column offsets of all nodes of the given AST of the given
-    source to character offsets.
+    Completes the positions of the nodes of the given AST of the given source
+    file: column offsets become character offsets, and a node with a position
+    records the file in a 'file' attribute.
     """
     char_column = char_columns(source)
     for node in ast.walk(tree):
+        if getattr(node, 'lineno', None) is not None:
+            node.file = file
         for line_attr, col_attr in (('lineno', 'col_offset'),
                                     ('end_lineno', 'end_col_offset')):
             line = getattr(node, line_attr, None)

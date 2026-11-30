@@ -26,7 +26,7 @@ from nagini_translation.sif_translator import SIFTranslator
 from nagini_translation.lib import config
 from nagini_translation.lib import phases
 from nagini_translation.lib.constants import DEFAULT_SERVER_SOCKET
-from nagini_translation.lib.errors import error_manager, format_translation_error
+from nagini_translation.lib.errors import error_manager, TranslationError
 from nagini_translation.lib.errors.messages import invalid_program_message
 from nagini_translation.lib.jvmaccess import (
     getclass,
@@ -226,6 +226,39 @@ def translate(path: str, jvm: JVM, bv_size: int, selected: Set[str] = set(), bas
         if consistency_errors:
             raise ConsistencyException('consistency.error')
     return modules, prog
+
+
+def translation_errors(e: Exception, main_file: str) -> List[TranslationError]:
+    """
+    The errors that a TypeException, InvalidProgramException or
+    UnsupportedException from translate() reports; main_file is the verified
+    file, the file of an error that names none.
+    """
+    if isinstance(e, TypeException):
+        errors = []
+        for msg in e.messages:
+            error = type_error(msg, main_file)
+            if error:
+                errors.append(TranslationError(
+                    error.file, error.line, error.col, error.end_line, error.end_col,
+                    'Type error: ' + error.msg, 'type.error'))
+            else:
+                errors.append(TranslationError(main_file, None, 0, None, None, msg,
+                                               'type.error'))
+        return errors
+    if isinstance(e, InvalidProgramException):
+        code = 'invalid.program'
+        message = 'Invalid program: ' + invalid_program_message(e.code, e.message)
+    else:
+        code = 'unsupported'
+        message = 'Not supported: ' + e.desc
+    # Some errors do not carry an AST node, e.g. those about elements which
+    # only exist in Nagini's own data structures.
+    node = e.node
+    return [TranslationError(
+        getattr(node, 'file', main_file), getattr(node, 'lineno', None),
+        getattr(node, 'col_offset', 0), getattr(node, 'end_lineno', None),
+        getattr(node, 'end_col_offset', None), message, code)]
 
 
 def collect_modules(analyzer: Analyzer, path: str) -> None:
@@ -615,31 +648,8 @@ def translate_and_verify(python_file, jvm, args, print=print, arp=False, base_di
         return isinstance(vresult, verifier.Success)
     except (TypeException, InvalidProgramException, UnsupportedException) as e:
         print("Translation failed")
-        if isinstance(e, (InvalidProgramException, UnsupportedException)):
-            if isinstance(e, InvalidProgramException):
-                issue = ('Invalid program: ' +
-                         invalid_program_message(e.code, e.message))
-            else:
-                issue = 'Not supported: '
-                if e.args[0]:
-                    issue += e.args[0]
-                else:
-                    issue += ast.unparse(e.node)
-            # Some errors do not carry an AST node, e.g. those about elements
-            # which only exist in Nagini's own data structures.
-            print(format_translation_error(
-                args.ide_mode, python_file, issue, getattr(e.node, 'lineno', 0),
-                getattr(e.node, 'col_offset', 0), getattr(e.node, 'end_lineno', None),
-                getattr(e.node, 'end_col_offset', None)))
-        if isinstance(e, TypeException):
-            for msg in e.messages:
-                error = type_error(msg, python_file)
-                if error:
-                    print(format_translation_error(
-                        args.ide_mode, error.file, 'Type error: ' + error.msg,
-                        error.line, error.col, error.end_line, error.end_col))
-                else:
-                    print(msg)
+        for error in translation_errors(e, os.path.abspath(python_file)):
+            print(error.string(args.ide_mode))
         return False
     except ConsistencyException as e:
         print(e.message + ': Translated AST contains inconsistencies.')

@@ -34,6 +34,16 @@ def test_to_lsp_diagnostic_converts_to_zero_indexed_lines():
     assert ld.related_information[0].location.range.start.line == 4
 
 
+def test_to_lsp_diagnostic_links_a_reason_to_its_file():
+    d = Diagnostic(file="/x.py", start_line=5, start_col=12, end_line=5,
+                   end_col=24, message="msg", code="a:b", reason="r",
+                   reason_position=(7, 2), reason_file="/y.py")
+    ld = lsp_server._to_lsp_diagnostic(d, uris.from_fs_path("/x.py"))
+    [related] = ld.related_information
+    assert related.location.uri == uris.from_fs_path("/y.py")
+    assert related.location.range.start.line == 6
+
+
 def test_functions_yields_qualified_names():
     src = ("class C:\n"
            "    def m(self) -> int:\n"
