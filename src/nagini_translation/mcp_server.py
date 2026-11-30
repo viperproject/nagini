@@ -35,6 +35,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic.json_schema import SkipJsonSchema
 
+from nagini_translation.lib import config
 from nagini_translation.service import (HARD_DEADLINE_GRACE, MEMBER_IN_FLIGHT,
                                         MEMBER_NOT_STARTED, Refused,
                                         add_service_arguments,
@@ -207,7 +208,7 @@ def _share_excerpts(diagnostics: list) -> None:
 
 
 def _slim_debug(result: dict) -> dict:
-    if _service.plain_diagnostics:
+    if config.plain_diagnostics:
         # Plain diagnostics (--plain-diagnostics): no debug payloads, no phase
         # timings, no pointer to the recorded archive, nothing of the Viper
         # level.
@@ -314,7 +315,7 @@ def _refuse_overlong(viper_args):
     tool-call limit (TOOL_TIMEOUT_ENV) cannot hold with the hard-wall grace.
     Not with plain diagnostics, where the client's own error is what a caller
     gets."""
-    if _service.plain_diagnostics or not any(
+    if config.plain_diagnostics or not any(
             arg.split('=')[0] == '--timeout' for arg in viper_args or ()):
         return
     try:
@@ -496,7 +497,7 @@ def inspect(recorded_at: str, diagnostic: int = 0,
     `omitted` note, so narrow with `contains` or a smaller `last`. No
     verification runs.
     """
-    if _service.plain_diagnostics:
+    if config.plain_diagnostics:
         return {'error': 'archived payloads are not available under --plain-diagnostics'}
     root = _service.record_dir
     path = os.path.realpath(recorded_at)

@@ -20,6 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 
 from nagini_translation import mcp_server
+from nagini_translation.lib import config
 
 
 _DIAG_KEYS = {"file", "startLine", "startCol", "endLine", "endCol", "severity",
@@ -155,18 +156,24 @@ def test_verify_snippet_inline_failure(service, fail_src):
     assert any("postcondition" in d["code"] for d in result["diagnostics"])
 
 
-def test_library_precondition_failure_reports_its_message(service):
+def test_library_precondition_failure_reports_its_message_unless_plain(service):
     mcp_server._service = service
     src = (
         "def f() -> None:\n"
         "    l = [1, 2, 3]\n"
         "    del l[-1]\n"
     )
-    result = asyncio.run(mcp_server.verify_snippet(src))
-    [diag] = result["diagnostics"]
+    [diag] = asyncio.run(mcp_server.verify_snippet(src))["diagnostics"]
     assert diag["code"] == "call.precondition:assertion.false"
     assert diag["reason"] == "List index may be negative."
     assert os.path.basename(diag["reasonFile"]) == "list.sil"
+    config.plain_diagnostics = True
+    try:
+        [plain] = asyncio.run(mcp_server.verify_snippet(src))["diagnostics"]
+    finally:
+        config.plain_diagnostics = False
+    assert plain["code"] == diag["code"]
+    assert plain["reason"] == ""
 
 
 def test_translation_error_in_an_imported_module_names_its_file(service, tmp_path):
@@ -294,11 +301,11 @@ def test_a_timeout_the_clients_limit_cannot_hold_is_refused(service, pass_src, m
         call(0)
     assert call(60)["success"]
     assert asyncio.run(mcp_server.verify_snippet(pass_src))["success"]
-    service.plain_diagnostics = True
+    config.plain_diagnostics = True
     try:
         assert call(61)["success"]
     finally:
-        service.plain_diagnostics = False
+        config.plain_diagnostics = False
 
 
 def test_plain_tools_hide_the_viper_level_parameters_and_take_them():

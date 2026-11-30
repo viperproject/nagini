@@ -310,6 +310,13 @@ Set via :py:func:`enable_viper_server`.
 """
 
 
+plain_diagnostics = False
+"""
+Whether diagnostics are plain, as the verification service's
+``--plain-diagnostics`` help describes. Set by the service.
+"""
+
+
 boogie_path = _get_boogie_path()
 """
 Path to Boogie executable. Initialized by calling

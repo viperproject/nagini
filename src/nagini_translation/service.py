@@ -38,7 +38,6 @@ from typing import List, Optional, Set, Tuple
 from nagini_translation import session_log
 from nagini_translation.lib import config, phases
 from nagini_translation.lib.errors import error_manager
-from nagini_translation.lib.errors import messages
 
 from nagini_translation.lib.jvmaccess import JVM
 from nagini_translation.lib.typeinfo import TypeException
@@ -602,11 +601,7 @@ class VerificationService:
         self._bv_size = int_bitops_size
         self._disable_branch_conditions = disable_branch_conditions
         self._record_dir = record_dir
-        # Plain diagnostics: no phase timings or archive pointer, no explanatory
-        # prose in messages, and the MCP frontend drops the SMT debug payloads
-        # (the recorded attempts keep everything).
-        self.plain_diagnostics = plain_diagnostics
-        messages.PROSE = not plain_diagnostics
+        config.plain_diagnostics = plain_diagnostics
         # Continue the attempt numbering of any earlier server that recorded
         # into the same directory (e.g. a session resume, or a harness-side
         # sweep sharing the agent's log) instead of clobbering attempt-0001.
@@ -1216,7 +1211,7 @@ class VerificationService:
                     % '; '.join(arg_error_texts),
                     'invalid.viper.args')], duration,
                     viper_program=viper_text, members=members)
-            if crash_texts and not self.plain_diagnostics and any(
+            if crash_texts and not config.plain_diagnostics and any(
                     PROVER_OUT_OF_MEMORY in t for t in crash_texts):
                 cap = _prover_memory_mb(backend_args)
                 diag = self._point_diagnostic(
@@ -1225,7 +1220,7 @@ class VerificationService:
                 self._add_in_flight(diag, viper_args, modules)
                 return VerifyResult(False, [diag], duration, crashed=True,
                                     viper_program=viper_text, members=members)
-            if crash_texts and not self.plain_diagnostics and any(
+            if crash_texts and not config.plain_diagnostics and any(
                     PROVER_SEGFAULT in t for t in crash_texts):
                 logging.warning('Prover segfault for %s: %s', path, crash_texts[0])
                 diag = self._point_diagnostic(
@@ -1288,7 +1283,7 @@ class VerificationService:
                             failure, path,
                             smt_state_requested='--smtStateOnError' in viper_args,
                             modules=modules, prog=prog)
-                        for d in converted if early and self.plain_diagnostics else ():
+                        for d in converted if early and config.plain_diagnostics else ():
                             d.recorded_only = True
                         diagnostics.extend(converted)
                 except Exception:
@@ -1447,7 +1442,7 @@ class VerificationService:
 
     def _with_phases(self, message, phases) -> str:
         """A timeout message followed by the per-phase timings (as it is when plain)."""
-        if self.plain_diagnostics:
+        if config.plain_diagnostics:
             return message
         return '%s. Phases: %s.' % (message.rstrip('.'), phases.summary())
 
@@ -1474,7 +1469,7 @@ class VerificationService:
         flight, and attach the session-log report (session_log.timeout_report)
         as its debug payload."""
         smtstate_dir = self._smtstate_dir(viper_args)
-        if self.plain_diagnostics or not smtstate_dir or not os.path.isdir(smtstate_dir):
+        if config.plain_diagnostics or not smtstate_dir or not os.path.isdir(smtstate_dir):
             return
         try:
             names = {m.sil_name: _python_name(m) for module in modules or ()
@@ -1501,7 +1496,7 @@ class VerificationService:
             try:
                 diag = self._error_diagnostic(error, path, modules, prog)
                 if (smt_state_requested and diag.debug is None
-                        and not self.plain_diagnostics):
+                        and not config.plain_diagnostics):
                     jvm_error = getattr(error, '_error', None)
                     try:
                         cached = bool(jvm_error is not None
@@ -1654,9 +1649,11 @@ def add_service_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentP
     parser.add_argument('--plain-diagnostics', action='store_true',
                         help='report plain diagnostics: no phase timings and '
                              'no SMT debug payloads in responses (recorded '
-                             'attempts keep everything), no explanatory prose '
-                             'on invalid-program errors and no member names in '
-                             'termination messages')
+                             'attempts keep everything), and error messages '
+                             'with bare codes and generic text: no raise-site '
+                             'explanations, no prose for invalid-program codes, '
+                             'no member names in termination errors and no '
+                             'messages of the library\'s preconditions')
     return parser
 
 

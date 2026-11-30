@@ -14,6 +14,7 @@ from typing import Any, List, NamedTuple, Optional
 
 import jpype
 
+from nagini_translation.lib import config
 from nagini_translation.lib.errors.messages import ERRORS, REASONS, VAGUE_REASONS
 from nagini_translation.lib.errors.rules import Rules
 
@@ -145,7 +146,8 @@ class Reason:
         """
         reason = self._reason_string or self._node
         if reason is None and self.identifier in VAGUE_REASONS:
-            error = annotation(self.offending_node, 'error')
+            error = (None if config.plain_diagnostics
+                     else annotation(self.offending_node, 'error'))
             if error is not None:
                 return error
             elif not show_viper_reason:

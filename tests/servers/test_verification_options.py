@@ -14,6 +14,7 @@ import threading
 
 import pytest
 
+from nagini_translation.lib import config
 from nagini_translation.service import Refused
 
 
@@ -169,11 +170,11 @@ def test_prover_out_of_memory_is_a_crash(service, tmp_path):
     assert diag.code == "verifier.crashed"
     assert "memory limit of 1 MB" in diag.message
     # Plain diagnostics keep the backend's crash.
-    service.plain_diagnostics = True
+    config.plain_diagnostics = True
     try:
         plain = service.verify(path, viper_args=capped)
     finally:
-        service.plain_diagnostics = False
+        config.plain_diagnostics = False
     assert plain.crashed
     assert plain.diagnostics[0].code == "verifier.crashed"
 
@@ -216,11 +217,11 @@ def test_timeout_says_how_far_each_member_got(service, tmp_path):
     queued = service.verify(two, viper_args=cut + ["--numberOfParallelVerifiers=1"])
     assert sorted(queued.members[m] for m in ("slow", "slow2")) == ["inFlight", "notStarted"]
     # Plain diagnostics record that error for the archive only.
-    service.plain_diagnostics = True
+    config.plain_diagnostics = True
     try:
         plain = service.verify(path, viper_args=cut)
     finally:
-        service.plain_diagnostics = False
+        config.plain_diagnostics = False
     assert plain.members == result.members
     assert [d.code for d in plain.diagnostics if not d.recorded_only] == ["TimeoutOccurred"]
     assert [d.code for d in plain.diagnostics if d.recorded_only] == [
