@@ -213,20 +213,19 @@ class SIFStatementTranslator(StatementTranslator):
                                               error_var,
                                               traceback_var.ref()],
                                              [ctx_type, None, None, None],
-                                             [exit_res.ref()],
+                                             [exit_res.ref()] if exit_res else [],
                                              try_block.with_item.context_expr, ctx)
-
-        exit_method_node = ctx_type.get_method('__exit__').node.returns
-        exit_result = self.to_bool(exit_res.ref(), ctx, exit_method_node)
+        reraise = self.viper.Raise(None, no_pos, no_info)
+        if exit_res:
+            exit_method_node = ctx_type.get_method('__exit__').node.returns
+            exit_result = self.to_bool(exit_res.ref(), ctx, exit_method_node)
+            reraise = self.viper.If(self.viper.Not(exit_result, no_pos, no_info),
+                                    reraise, self.viper.Skip(), no_pos, no_info)
         return self.viper.Seqn([
             self.viper.LocalVarAssign(
                 no_exc, self.viper.FalseLit(no_pos, no_info), no_pos, no_info),
             inhale_types
-            ] + exit_call_err + [
-                self.viper.If(self.viper.Not(exit_result, no_pos, no_info),
-                              self.viper.Raise(None, no_pos, no_info),
-                              self.viper.Skip(), no_pos, no_info),
-            ], no_pos, no_info)
+            ] + exit_call_err + [reraise], no_pos, no_info)
 
     def _translate_With_inner_try(self,
                                   try_block: PythonTryBlock,
@@ -245,13 +244,9 @@ class SIFStatementTranslator(StatementTranslator):
         no_info = self.no_info(ctx)
         null = self.viper.NullLit(no_pos, no_info)
         exit_call_no_err = self.get_method_call(try_block.with_var.type, '__exit__',
-                                                [try_block.with_var.ref(),
-                                                 self.type_factory.typeof(
-                                                     self.viper.NullLit(no_pos, no_info),
-                                                     ctx),
-                                                 null, null],
+                                                [try_block.with_var.ref(), null, null, null],
                                                 [try_block.with_var.type, None, None, None],
-                                                [exit_res.ref()],
+                                                [exit_res.ref()] if exit_res else [],
                                                 try_block.with_item.context_expr, ctx)
         return self.viper.If(no_exc,
                              self.viper.Seqn(exit_call_no_err, no_pos, no_info),
@@ -310,9 +305,12 @@ class SIFStatementTranslator(StatementTranslator):
         no_exc_decl, no_exc = self._create_With_ecx_var(ctx)
         exc_assign = self.viper.LocalVarAssign(
             no_exc, self.viper.TrueLit(no_pos, no_info), no_pos, no_info)
-        # Create variable to take result of __exit__
-        exit_res = ctx.current_function.create_variable(
-            'exit_res', ctx_type.get_method('__exit__').type, self.translator)
+        # Create variable to take result of __exit__; one that returns None
+        # swallows no exception.
+        exit_type = ctx_type.get_method('__exit__').type
+        exit_res = (None if exit_type is None else
+                    ctx.current_function.create_variable('exit_res', exit_type,
+                                                         self.translator))
         # Create inner try block
         handler = self._create_With_exception_handler(try_block, exit_res, no_exc, ctx)
         error_type_check = self._create_With_exception_handler_type_check(try_block, ctx)

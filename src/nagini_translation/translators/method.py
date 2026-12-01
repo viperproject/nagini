@@ -43,7 +43,6 @@ from nagini_translation.lib.util import (
     get_exit_frames,
     InvalidProgramException,
     isEllipsis,
-    UnsupportedException
 )
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
@@ -647,15 +646,9 @@ class MethodTranslator(CommonTranslator):
         null = self.viper.NullLit(pos, info)
         error_case = []
         no_error_case = []
-        for var in [value_var, traceback_var]:
+        for var in [type_var, value_var, traceback_var]:
             assign = self.viper.LocalVarAssign(var.ref(), null, pos, info)
             no_error_case.append(assign)
-        # Types are objects, so the type variable can be assigned as well; it
-        # gets the type of the (absent) exception, i.e. NoneType. Leaving it
-        # unassigned would leave a value that need not be a type object at all.
-        no_error_type = self.to_ref(self.type_factory.typeof(null, ctx), ctx)
-        no_error_case.append(self.viper.LocalVarAssign(type_var.ref(),
-                                                       no_error_type, pos, info))
 
         value_assign = self.viper.LocalVarAssign(value_var.ref(), error, pos,
                                                  info)
@@ -743,12 +736,10 @@ class MethodTranslator(CommonTranslator):
             ctx_type = self.get_type(block.with_item.context_expr, ctx)
             ctx_var = block.with_var
             exit_type = ctx_type.get_method('__exit__').type
-            if exit_type is None:
-                raise UnsupportedException(
-                    block.node, 'with statement on an __exit__ that returns None')
-            exit_res = ctx.current_function.create_variable('exit_res',
-                                                            exit_type,
-                                                            self.translator)
+            # An __exit__ that returns None swallows no exception.
+            exit_res = (None if exit_type is None else
+                        ctx.current_function.create_variable('exit_res', exit_type,
+                                                             self.translator))
 
             type_class = ctx.module.global_module.classes['type']
             exception_class = ctx.module.global_module.classes['Exception']
@@ -773,11 +764,12 @@ class MethodTranslator(CommonTranslator):
                                               value_var.ref(),
                                               traceback_var.ref()],
                                              [ctx_type, None, None, None],
-                                             [exit_res.ref()],
+                                             [exit_res.ref()] if exit_res else [],
                                              block.with_item.context_expr, ctx)
             body.extend(exit_call)
-            swallowed = self.to_bool(exit_res.ref(), ctx,
-                                     block.with_item.context_expr, exit_type)
+            if exit_res:
+                swallowed = self.to_bool(exit_res.ref(), ctx,
+                                         block.with_item.context_expr, exit_type)
 
         descriptions = {Exit.RETURN: 'returning',
                         Exit.RAISE: 'unhandled exception',

@@ -19,7 +19,7 @@ class NoLock:
         self.value += 5
         return 9
 
-    def __exit__(self, t: type, e: Optional[Exception], tb: Optional[object]) -> int:
+    def __exit__(self, t: Optional[type], e: Optional[Exception], tb: Optional[object]) -> int:
         Requires(Acc(self.value))
         Ensures(Acc(self.value) and self.value == Old(self.value) + 7)
         self.value += 7
@@ -44,7 +44,7 @@ class NoLockExOnly:
         self.value += 5
         return 9
 
-    def __exit__(self, t: type, e: Exception, tb: object) -> int:
+    def __exit__(self, t: Optional[type], e: Exception, tb: object) -> int:
         Requires(Acc(self.value))
         Requires(isinstance(e, MyException))
         Ensures(Acc(self.value) and self.value == Old(self.value) + 7)
@@ -67,7 +67,7 @@ class NoLockNoEx:
         self.value += 5
         return 9
 
-    def __exit__(self, t: type, e: Optional[Exception], tb: Optional[object]) -> int:
+    def __exit__(self, t: Optional[type], e: Optional[Exception], tb: Optional[object]) -> int:
         Requires(e is None)
         Requires(tb is None)
         Requires(Acc(self.value))
@@ -176,3 +176,47 @@ def client_noex_4() -> NoLockNoEx:
     #:: ExpectedOutput(call.precondition:assertion.false)
     with nl as v:
         raise MyException()
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.normal = False
+        Ensures(Acc(self.normal))
+
+    def __enter__(self) -> 'Recorder':
+        return self
+
+    def __exit__(self, t: Optional[type], e: Optional[Exception], tb: object) -> None:
+        Requires(Acc(self.normal))
+        Ensures(Acc(self.normal) and self.normal == (t is None))
+        self.normal = t is None
+
+
+def client_exit_type_normal() -> None:
+    r = Recorder()
+    with r:
+        pass
+    assert r.normal
+
+
+def client_exit_type_raising(r: Recorder) -> None:
+    Requires(Acc(r.normal))
+    Exsures(MyException, Acc(r.normal) and not r.normal)
+    with r:
+        raise MyException()
+
+
+def client_exit_none_propagates() -> None:
+    Ensures(False)
+    Exsures(MyException, True)
+    r = Recorder()
+    with r:
+        raise MyException()
+
+
+def client_exit_none_wrong() -> None:
+    #:: ExpectedOutput(postcondition.violated:assertion.false)
+    Ensures(False)
+    r = Recorder()
+    with r:
+        pass

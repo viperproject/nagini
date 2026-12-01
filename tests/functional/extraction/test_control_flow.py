@@ -20,7 +20,7 @@ class NoLock:
         Ensures(Acc(self.value))
         return 9
 
-    def __exit__(self, t: type, e: Optional[Exception],
+    def __exit__(self, t: Optional[type], e: Optional[Exception],
                  tb: Optional[object]) -> int:
         Requires(Acc(self.value))
         Ensures(Acc(self.value))
