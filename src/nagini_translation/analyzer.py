@@ -1989,15 +1989,20 @@ class Analyzer(ast.NodeVisitor):
         name = mypy_type.name
         if bound_type_vars and name in bound_type_vars:
             return bound_type_vars[name]
-        if name not in self.module.type_vars:
+        if self.current_function and self.types.is_self_type(mypy_type):
+            bound = mypy_type.upper_bound
+        elif name in self.module.type_vars:
+            if self.current_class and name in self.current_class.type_vars:
+                return self.current_class.type_vars[name]
+            bound = self.module.type_vars[name][0]
+        else:
             raise UnsupportedException(
                 node, 'type variable {} that this module does not declare (typing.Self '
-                      'and unparameterized generic types are not supported)'.format(name))
-        if (self.current_class and name in self.current_class.type_vars):
-            return self.current_class.type_vars[name]
+                      'outside a method and unparameterized generic types are not '
+                      'supported)'.format(name))
         if name in self.current_function.type_vars:
             return self.current_function.type_vars[name]
-        bound_type = self.convert_type(self.module.type_vars[name][0], node)
+        bound_type = self.convert_type(bound, node)
         type_var = TypeVar(name, bound_type, self.module, target_node=node)
         self.current_function.type_vars[name] = type_var
         return type_var

@@ -729,6 +729,11 @@ class TypeInfo:
     def is_type_var(self, type: mypy.types.Type) -> bool:
         return isinstance(type, mypy.types.TypeVarType)
 
+    def is_self_type(self, type: mypy.types.Type) -> bool:
+        """typing.Self, a type variable of the methods of its class."""
+        return (self.is_type_var(type) and self.is_instance_type(type.upper_bound) and
+                type.fullname == type.upper_bound.type.fullname + '.Self')
+
     def is_none_type(self, type: mypy.types.Type) -> bool:
         return isinstance(type, mypy.types.NoneTyp)
 
