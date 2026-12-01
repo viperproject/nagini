@@ -35,6 +35,7 @@ BUILTINS = ['cast',
 
 EXTENDABLE_BUILTINS = [
     'object',
+    'BaseException',
     'Exception',
     'BaseLock',
     'Lock',
@@ -430,12 +431,17 @@ IGNORED_IMPORTS = {'__future__',
                    'typing_extensions'
                    }
 
+with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'resources',
+                       'builtins.json')) as _builtins:
+    _NATIVE = json.load(_builtins)
+
 # The modules whose members are modeled in Silver, as builtins.json declares them under
 # `modules`: an import binds those members, and the module's own file is neither checked
 # nor translated.
-with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'resources',
-                       'builtins.json')) as _builtins:
-    NATIVE_MODULES = frozenset(json.load(_builtins)['modules'])
+NATIVE_MODULES = frozenset(_NATIVE['modules'])
+
+# The classes builtins.json models.
+NATIVE_CLASSES = frozenset(_NATIVE) - {'global', 'modules'}
 
 IGNORED_MODULE_NAMES = {
     '_importlib_modulespec': [],

@@ -6,7 +6,6 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
 import ast
-import builtins
 import copy
 from collections import OrderedDict
 from typing import Dict, List, Tuple, Union
@@ -81,6 +80,7 @@ from nagini_translation.lib.util import (
     OldExpressionTransformer,
     pprint,
     isStr,
+    unmodeled_builtin_exception,
     UnsupportedException,
 )
 from nagini_translation.translators.abstract import Context
@@ -1239,7 +1239,7 @@ class CallTranslator(CommonTranslator):
         if method.declared_exceptions or method.inline:
             error_var = self.get_error_var(node, ctx)
             var = PythonVar(ERROR_NAME, None,
-                            ctx.module.global_module.classes['Exception'])
+                            ctx.module.global_module.classes['BaseException'])
             var._ref = error_var
             optional_error_var = var
         old_fold = ctx.ignore_family_folds
@@ -1348,14 +1348,12 @@ class CallTranslator(CommonTranslator):
             # Must be a function that exists (otherwise mypy would complain)
             # we don't know, so probably some builtin we don't support yet.
             func_name = get_func_name(node)
-            if isinstance(node.func, ast.Name):
-                builtin_target = getattr(builtins, node.func.id, None)
-                if (isinstance(builtin_target, type) and
-                        issubclass(builtin_target, BaseException)):
-                    raise UnsupportedException(
-                        node, 'builtin exceptions ({}) can only be '
-                              'constructed in a raise statement, Exsures, or '
-                              'except clause.'.format(node.func.id))
+            if (isinstance(node.func, ast.Name) and
+                    unmodeled_builtin_exception(node.func.id)):
+                raise UnsupportedException(
+                    node, 'builtin exceptions ({}) can only be '
+                          'constructed in a raise statement, Exsures, or '
+                          'except clause.'.format(node.func.id))
             if func_name == 'pow' and len(node.args) == 3:
                 raise UnsupportedException(
                     node, 'the 3-argument form of pow() is not modeled.')

@@ -550,11 +550,11 @@
     },
     "extends": "object"
 },
-"Exception": {
+"BaseException": {
     "extends": "object"
 },
-"ConnectionRefusedError": {
-    "extends": "Exception"
+"Exception": {
+    "extends": "BaseException"
 },
 "traceback": {
     "extends": "object"

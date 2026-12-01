@@ -6,7 +6,6 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
 import ast
-import builtins
 from collections import OrderedDict
 from typing import List, Optional, Set, Tuple
 
@@ -68,6 +67,7 @@ from nagini_translation.lib.util import (
     defers_annotations,
     InvalidProgramException,
     isNameConstant,
+    unmodeled_builtin_exception,
     UnsupportedException,
     isStr
 )
@@ -268,7 +268,7 @@ class ProgramTranslator(CommonTranslator):
             results.append(method.result.decl)
 
         error_var = PythonVar(ERROR_NAME, None,
-                              ctx.module.global_module.classes['Exception'])
+                              ctx.module.global_module.classes['BaseException'])
         error_var.process(ERROR_NAME, self.translator)
         if method.declared_exceptions:
             results.append(error_var.decl)
@@ -1342,12 +1342,9 @@ class ProgramTranslator(CommonTranslator):
         instances of their own.
         """
         if module is module.global_module:
-            # Modeled builtins compare by value — except the runtime-defined
-            # builtin exception classes the analyzer registers globally, which
-            # keep object's identity __eq__.
-            builtin_val = getattr(builtins, cls.name, None)
-            if not (cls.node is None and isinstance(builtin_val, type) and
-                    cls.name != 'Exception' and issubclass(builtin_val, Exception)):
+            # Modeled builtins compare by value — except the builtin exception
+            # classes the analyzer creates, which keep object's identity __eq__.
+            if not (cls.node is None and unmodeled_builtin_exception(cls.name)):
                 return False
         if cls.interface or cls.enum or cls.is_adt or cls.type_vars:
             return False

@@ -186,7 +186,7 @@ class Recorder:
     def __enter__(self) -> 'Recorder':
         return self
 
-    def __exit__(self, t: Optional[type], e: Optional[Exception], tb: object) -> None:
+    def __exit__(self, t: Optional[type], e: Optional[BaseException], tb: object) -> None:
         Requires(Acc(self.normal))
         Ensures(Acc(self.normal) and self.normal == (t is None))
         self.normal = t is None

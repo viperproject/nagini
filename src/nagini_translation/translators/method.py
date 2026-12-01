@@ -564,7 +564,7 @@ class MethodTranslator(CommonTranslator):
 
     def create_method_error_var(self, ctx: Context) -> PythonVar:
         error_var = PythonVar(ERROR_NAME, None,
-                              ctx.module.global_module.classes['Exception'])
+                              ctx.module.global_module.classes['BaseException'])
         error_var.process(ERROR_NAME, self.translator)
         return error_var
 
@@ -742,7 +742,7 @@ class MethodTranslator(CommonTranslator):
                                                              self.translator))
 
             type_class = ctx.module.global_module.classes['type']
-            exception_class = ctx.module.global_module.classes['Exception']
+            exception_class = ctx.module.global_module.classes['BaseException']
             tb_class = ctx.module.global_module.classes['traceback']
             # The __exit__ method takes three arguments: type, value and
             # traceback.

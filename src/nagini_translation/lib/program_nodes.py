@@ -1687,7 +1687,7 @@ class PythonTryBlock(PythonNode):
         if not self.error_var:
             global_module = self.method.module.global_module
             self.error_var = self._create_var(
-                'error', global_module.classes['Exception'], translator)
+                'error', global_module.classes['BaseException'], translator)
         return self.error_var
 
     def get_result_var(self, translator: 'Translator') -> Optional['PythonVar']:

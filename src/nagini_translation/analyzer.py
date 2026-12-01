@@ -6,7 +6,6 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
 import ast
-import builtins
 import logging
 import os
 import nagini_contracts.io_builtins
@@ -78,6 +77,7 @@ from nagini_translation.lib.util import (
     set_positions,
     TYPE_CHECKING_USE,
     typed_statements,
+    unmodeled_builtin_exception,
     unsupported_under_type_checking,
     UnsupportedException,
 )
@@ -649,21 +649,22 @@ class Analyzer(ast.NodeVisitor):
         else:
             # Class doesn't exist yet, create it.
             superclass = self.global_module.classes[OBJECT_TYPE] if name != OBJECT_TYPE else None
-            builtin_val = getattr(builtins, name, None)
-            if (not nested_declaration and isinstance(builtin_val, type) and
-                    name != 'Exception' and
-                    issubclass(builtin_val, Exception) and
-                    'Exception' in self.global_module.classes):
-                # An unmodeled builtin exception class (e.g. ValueError): give it
-                # the modeled Exception as superclass so that it and its user
-                # subclasses sit inside the modeled exception hierarchy (and are
-                # caught by `except Exception`). BaseException-only descendants
-                # like KeyboardInterrupt deliberately stay below object.
-                # Register it in the global module: the name is process-global,
-                # so every referencing module must resolve to the same class —
-                # per-module copies are distinct nominal types, making a
-                # cross-module Exsures/except pair unprovable.
-                superclass = self.global_module.classes['Exception']
+            exception = None if defining else unmodeled_builtin_exception(name)
+            if exception:
+                if issubclass(exception, BaseExceptionGroup):
+                    # ExceptionGroup has two bases, and BaseExceptionGroup(...)
+                    # may give one.
+                    raise UnsupportedException(None, 'exception groups')
+                # A builtin exception is one class for every module that names
+                # it, in the global module, below its parent in Python's
+                # hierarchy. An alias names the class of its target.
+                if exception.__name__ != name:
+                    cls = self.find_or_create_class(exception.__name__,
+                                                    module=self.global_module)
+                    self.global_module.classes[name] = cls
+                    return cls
+                superclass = self.find_or_create_class(exception.__base__.__name__,
+                                                       module=self.global_module)
                 creation_scope = self.global_module
             cls = self.node_factory.create_python_class(name, creation_scope,
                                                         self.node_factory,
@@ -1420,15 +1421,10 @@ class Analyzer(ast.NodeVisitor):
                     (node.args, self._aliases.copy()))
             elif node.func.id == 'Exsures':
                 exception = self.get_target(node.args[0], self.module)
-                if exception is None and isinstance(node.args[0], ast.Name):
-                    builtin_val = getattr(builtins, node.args[0].id, None)
-                    if (isinstance(builtin_val, type)
-                            and issubclass(builtin_val, Exception)):
-                        # Builtin exception: create it under the modeled
-                        # Exception, like except-handler analysis does.
-                        exception = self.find_or_create_class(node.args[0].id)
+                if (exception is None and isinstance(node.args[0], ast.Name) and
+                        unmodeled_builtin_exception(node.args[0].id)):
+                    exception = self.find_or_create_class(node.args[0].id)
                 if exception is None:
-                    # Unresolvable (a BaseException-only builtin, or a typo).
                     raise InvalidProgramException(
                         node, 'invalid.program',
                         message='Exsures names an exception type Nagini '
@@ -2184,11 +2180,8 @@ class Analyzer(ast.NodeVisitor):
         # Raising a builtin exception must create its class in the modeled
         # hierarchy, like except-handler analysis does.
         target = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
-        if isinstance(target, ast.Name):
-            builtin_val = getattr(builtins, target.id, None)
-            if (isinstance(builtin_val, type)
-                    and issubclass(builtin_val, Exception)):
-                self.find_or_create_class(target.id)
+        if isinstance(target, ast.Name) and unmodeled_builtin_exception(target.id):
+            self.find_or_create_class(target.id)
         self.visit_default(node)
 
     def _add_finally_labels(self, try_block: PythonTryBlock, name: str) -> None:
@@ -2223,7 +2216,7 @@ class Analyzer(ast.NodeVisitor):
             else:
                 # Handler has no explicit type, therefore catches any kind
                 # of exception.
-                handler_type = self.module.global_module.classes['Exception']
+                handler_type = self.module.global_module.classes['BaseException']
             handler_name = self.stmt_container.get_fresh_name(
                 'handler' + handler_type.name)
             py_handler = PythonExceptionHandler(handler, handler_type,

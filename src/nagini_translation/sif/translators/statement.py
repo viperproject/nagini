@@ -188,7 +188,7 @@ class SIFStatementTranslator(StatementTranslator):
 
     def _create_With_exception_handler_type_check(self, try_block: PythonTryBlock,
                                                   ctx: Context) -> Expr:
-        exception_class = ctx.module.global_module.classes['Exception']
+        exception_class = ctx.module.global_module.classes['BaseException']
         error_var = self.get_error_var(try_block.node, ctx).ref()
         return self.type_check(error_var, exception_class,
                                self.no_position(ctx), ctx, inhale_exhale=False)

@@ -6,7 +6,9 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
 import ast
+import builtins
 
+from nagini_translation.lib.constants import NATIVE_CLASSES
 from typing import (
     Any,
     Callable,
@@ -94,6 +96,17 @@ def defers_annotations(module: Optional[ast.Module]) -> bool:
         isinstance(stmt, ast.ImportFrom) and stmt.module == '__future__' and
         any(alias.name == 'annotations' for alias in stmt.names)
         for stmt in module.body)
+
+
+def unmodeled_builtin_exception(name: str) -> Optional[type]:
+    """
+    The builtin exception class of that name, unless builtins.json models it.
+    """
+    value = getattr(builtins, name, None)
+    if (isinstance(value, type) and issubclass(value, BaseException) and
+            value.__name__ not in NATIVE_CLASSES):
+        return value
+    return None
 
 
 def flatten(lists: List[List[T]]) -> List[T]:

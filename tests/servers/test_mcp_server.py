@@ -214,6 +214,15 @@ def test_translation_error_in_an_imported_module_names_its_file(service, tmp_pat
     assert (diag["file"], diag["startLine"], diag["endLine"]) == (str(helper), 5, 6)
 
 
+def test_an_exception_group_is_unsupported(service):
+    mcp_server._service = service
+    result = asyncio.run(mcp_server.verify_snippet(
+        "def f() -> None:\n"
+        "    raise ExceptionGroup('', [ValueError()])\n"))
+    [diag] = result["diagnostics"]
+    assert (diag["code"], diag["message"]) == ("unsupported", "Not supported: exception groups")
+
+
 def test_flush_cache_and_cancel_are_callable(service):
     mcp_server._service = service
     assert mcp_server.flush_cache() == {"flushed": True}

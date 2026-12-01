@@ -746,7 +746,7 @@ class StatementTranslator(CommonTranslator):
     def _get_next_call(self, iter_var: PythonVar, target_var: PythonVar,
                        node: ast.For,
                        ctx: Context) -> Tuple[PythonVar, List[Stmt]]:
-        exc_class = ctx.module.global_module.classes['Exception']
+        exc_class = ctx.module.global_module.classes['BaseException']
         err_var = ctx.current_function.create_variable('iter_err', exc_class,
                                                       self.translator)
         iter_class = ctx.module.global_module.classes['Iterator']
