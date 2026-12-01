@@ -132,6 +132,7 @@ method dict_keys(self: Ref) returns (res: Ref)
     requires issubtype(typeof(self), dict(dict_arg(typeof(self), 0), dict_arg(typeof(self), 1)))
     requires acc(self.dict_acc, 1/100)
     ensures acc(self.dict_acc, 1/100)
+    ensures typeof(res) == set(dict_arg(typeof(self), 0))
     ensures acc(res.set_acc)
     ensures res.set_acc == domain(self.dict_acc)
 

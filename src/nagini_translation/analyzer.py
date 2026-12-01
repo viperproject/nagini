@@ -1831,13 +1831,9 @@ class Analyzer(ast.NodeVisitor):
             if mypy_type.args and not result.non_generic_builtin:
                 args = [self.convert_type(arg, node, bound_type_vars)
                         for arg in mypy_type.args]
-                if mypy_type.type.name == 'enumerate':
-                    # We cheat and represent type enumerate as a list of pairs.
-                    assert len(args) == 1
-                    int_type = self.module.global_module.classes[INT_TYPE]
-                    tuple_class = self.module.global_module.classes[TUPLE_TYPE]
-                    arg = GenericType(tuple_class, [int_type, args[0]])
-                    args = [arg]
+                alias = TYPE_ALIASES.get(mypy_type.type.fullname)
+                if alias is not None:
+                    args = [self._alias_type_arg(arg, args) for arg in alias[1]]
                 result = GenericType(result, args)
                 if result.name == TUPLE_TYPE:
                     result.exact_length = False
@@ -1907,10 +1903,24 @@ class Analyzer(ast.NodeVisitor):
             raise UnsupportedException(node, desc=msg)
         return result
 
+    def _alias_type_arg(self, template, args: List[PythonType]) -> PythonType:
+        """
+        A type argument of the class that represents a type of mypy, as
+        TYPE_ALIASES gives it, for that type's arguments ``args``.
+        """
+        if isinstance(template, int):
+            return args[template]
+        name, template_args = template
+        cls = self.module.global_module.classes[name]
+        if not template_args:
+            return cls
+        return GenericType(cls, [self._alias_type_arg(arg, args) for arg in template_args])
+
     def _convert_normal_type(self, mypy_type) -> PythonType:
-        prefix = TYPE_ALIASES.get(mypy_type._fullname, mypy_type._fullname)
-        name = (mypy_type.name if prefix == mypy_type._fullname
-                else prefix.rsplit('.', 1)[-1])
+        if mypy_type._fullname in TYPE_ALIASES:
+            return self.module.global_module.classes[TYPE_ALIASES[mypy_type._fullname][0]]
+        prefix = mypy_type._fullname
+        name = mypy_type.name
         if prefix.endswith('.' + name):
             prefix = prefix[:-(len(name) + 1)]
         target_module = None

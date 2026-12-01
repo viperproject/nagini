@@ -101,3 +101,21 @@ def test_change() -> None:
     #:: ExpectedOutput(assert.failed:assertion.false)
     assert a[2] == 4
     assert False
+
+
+def test_keys() -> None:
+    a = {1: 2, 3: 4}
+    assert 1 in a.keys()
+    assert 3 in list(a.keys())
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert 2 in a.keys()
+
+
+def test_views() -> None:
+    a = {1: 2, 3: 4}
+    ks = a.keys()
+    vs = a.values()
+    assert 1 in ks and 4 in vs
+    assert len(ks) == 2 and len(vs) == 2
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert 2 in ks
