@@ -257,6 +257,27 @@ def test_eq2() -> None:
     #:: ExpectedOutput(assert.failed:assertion.false)
     assert l1 == l2
 
+
+class Entry:
+    def __init__(self, item: int) -> None:
+        self.item = item
+        Ensures(Acc(self.item) and self.item == item)
+
+    @Pure
+    def get(self) -> int:
+        Requires(Acc(self.item))
+        return self.item
+
+
+def test_pop_result() -> None:
+    entries = [Entry(1), Entry(2), Entry(3)]
+    assert entries.pop().item == 3
+    assert entries.pop().get() == 2
+    xs = [1, 2]
+    assert xs.pop() + 1 == 3
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert entries.pop().item == 2
+
 # TODO
 # def test_index_to_elem(l: list[int]) -> None:
 #     Requires(list_pred(l))

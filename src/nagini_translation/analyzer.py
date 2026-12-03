@@ -424,7 +424,7 @@ class Analyzer(ast.NodeVisitor):
         if if_method['type']:
             method.type = self.find_or_create_class(if_method['type'],
                                                     self.module.global_module)
-        if if_method.get('generic_type'):
+        if 'generic_type' in if_method:
             method.generic_type = if_method['generic_type']
         cont = cls if cls else container
         if predicate:
