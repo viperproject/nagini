@@ -895,14 +895,17 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         The cases of a call of the special method ``name`` (a function or not)
         on a receiver of type ``receiver``, if it is split on the receiver's
         type: NoneType if the receiver may be None and NoneType has the method,
-        then the cases of a union.
+        except ``__eq__`` (``None == y`` is ``y.__eq__(None)`` if ``y``'s class
+        defines one), then the cases of a union. Without it, a receiver that is
+        None gets the last case's method.
         """
         if not isinstance(receiver, UnionType):
             return []
         none_type = ctx.module.global_module.classes['NoneType']
         none_method = (none_type.get_function(name) if function
                        else none_type.get_method(name))
-        none_case = [none_type] if None in receiver.get_types() and none_method else []
+        none_case = ([none_type] if None in receiver.get_types() and none_method and
+                     name != '__eq__' else [])
         if receiver.splits():
             return none_case + receiver.receiver_types(name, node)
         return none_case + [receiver.optional_type] if none_case else []

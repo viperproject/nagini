@@ -1276,7 +1276,7 @@ class StatementTranslator(CommonTranslator):
             py_cond = self._pattern_py_cond(pattern, node)
             cond_pos = self.to_position(py_cond, ctx)
             eq_expr = self.get_function_call(
-                subj_type, '__eq__', [subj, val_expr], [subj_type, val_type], node, ctx,
+                subj_type, '__eq__', [subj, val_expr], [subj_type, val_type], py_cond, ctx,
                 position=cond_pos)
             return val_stmts, self.to_bool(eq_expr, ctx, node)
 

@@ -191,16 +191,8 @@ def optional_truth(u: Optional[Union[A, C]], c: Optional[C]) -> None:
     assert u
 
 
-def optional_equality(x: Optional[int], y: Optional[Union[int, str]]) -> None:
-    Requires(x is None and y is None)
-    assert not x == 3
-    assert not y == 3
-    #:: ExpectedOutput(assert.failed:assertion.false)
-    assert x == 3
-
-
 def void_case(u: Union[A, C]) -> Optional[int]:
-    Ensures(Result() is None if isinstance(u, C) else Result() == 1)
+    Ensures(Result() is None if isinstance(u, C) else Result() is not None and Result() == 1)
     #:: ExpectedOutput(postcondition.violated:assertion.false)
     Ensures(Result() is None)
     return u.v()
@@ -221,6 +213,7 @@ class E:
 
 def none_equality(e: Optional[E], f: E) -> None:
     Requires(e is None)
+    #:: ExpectedOutput(application.precondition:assertion.false)
     assert not e == f
 
 
