@@ -32,6 +32,7 @@ from nagini_translation.lib.constants import (
     TUPLE_TYPE,
     TYPE_TYPE,
 )
+from nagini_translation.lib.context import Context
 from nagini_translation.lib.program_nodes import (
     ContainerInterface,
     GenericType,
@@ -45,6 +46,7 @@ from nagini_translation.lib.program_nodes import (
     PythonType,
     PythonVarBase,
     TypeVar,
+    union_of,
     UnionType,
 )
 from nagini_translation.lib.util import (
@@ -55,6 +57,7 @@ from nagini_translation.lib.util import (
     isNameConstant,
     isNum,
     isStr,
+    member_access,
     UnsupportedException,
 )
 from typing import List, Optional, Tuple
@@ -139,12 +142,12 @@ def get_target(node: ast.AST,
     elif isinstance(node, ast.Attribute):
         # Find the type of the LHS, so that we can look through its members.
         lhs = get_type(node.value, containers, container)
+        if isinstance(lhs, UnionType) and lhs.splits():
+            # The member is that of each case, except a predicate family of
+            # their common superclass.
+            return lhs.python_class.get_predicate(node.attr)
         if isinstance(lhs, OptionalType):
             lhs = lhs.optional_type
-        if isinstance(lhs, UnionType):
-            # When receiver's type is union, a method call have multiple
-            # targets, therefore None is returned in such cases
-            return None
         if isinstance(lhs, GenericType) and lhs.name == 'type':
             # For direct references to type objects, we want to lookup things
             # defined in the class. So instead of type[C], we want to look in
@@ -256,6 +259,9 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
     """
     Does the actual work for get_type without boxing the type.
     """
+    ctx = containers[0] if containers else None
+    if isinstance(ctx, Context) and node in ctx.case_types:
+        return ctx.case_types[node]
     if isinstance(container, (PythonIOOperation, PythonMethod)):
         module = container.module
         current_function = container
@@ -263,10 +269,24 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
         module = container
         current_function = None
     target = get_target(node, containers, container)
+    if not target:
+        receiver, attr = member_access(node)
+        rectype = receiver and get_type(receiver, containers, container)
+        if isinstance(rectype, UnionType) and rectype.splits():
+            if not isinstance(ctx, Context):
+                # Without a context, as in the analyzer, it is not known.
+                return None
+            types = []
+            for case_type in rectype.receiver_types(attr, node):
+                with ctx.union_case(receiver, case_type):
+                    types.append(_do_get_type(node, containers, container))
+            return union_of(types)
     if target:
         if isinstance(target, PythonVarBase):
             return target.get_specific_type(node)
         if isinstance(target, PythonMethod):
+            if target.type is None:
+                return None
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 rec_target = get_target(node.func.value, containers, container)
                 if not isinstance(rec_target, PythonModule) and target.generic_type != -1:
@@ -323,12 +343,6 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
             type_class = module.global_module.classes[TYPE_TYPE]
             return GenericType(type_class, [target])
     if isinstance(node, (ast.Attribute, ast.Name)):
-        if isinstance(node, ast.Attribute):
-            lhs = _do_get_type(node.value, containers, container)
-            if isinstance(lhs, UnionType) and not isinstance(lhs, OptionalType):
-                candidates = [find_entry(node.attr, False, [t]) for t in lhs.type_args]
-                if all(isinstance(c, (PythonField, PythonVarBase)) for c in candidates):
-                    return common_supertype([c.type for c in candidates])
         if isinstance(node, ast.Name) and node.id == 'Ellipsis':
             return module.global_module.classes[ELLIPSIS_TYPE]
         # All these cases should be handled by get_target, so if we get here,
@@ -675,17 +689,7 @@ def _get_call_type(node: ast.Call, module: PythonModule,
             return target.type
     elif isinstance(node.func, ast.Attribute):
         rectype = get_type(node.func.value, containers, container)
-        if isinstance(rectype, UnionType):
-            set_of_classes = rectype.get_types() - {None}
-            set_of_return_types = {type.get_func_or_method(node.func.attr).type
-                                   for type in set_of_classes}
-            if len(set_of_return_types) == 1:
-                return set_of_return_types.pop()
-            elif len(set_of_return_types) == 2 and None in set_of_return_types:
-                return OptionalType((set_of_return_types - {None}).pop())
-            else:
-                return UnionType(list(set_of_return_types))
-        elif isinstance(rectype, PythonType):
+        if isinstance(rectype, PythonType):
             target = rectype.get_func_or_method(node.func.attr)
             if target is None:
                 raise UnsupportedException(

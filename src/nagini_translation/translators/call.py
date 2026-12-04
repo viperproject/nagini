@@ -48,11 +48,9 @@ from nagini_translation.lib.constants import (
 )
 from nagini_translation.lib.errors import rules
 from nagini_translation.lib.program_nodes import (
-    chain_cond_exp,
     Exit,
     GenericType,
     MethodType,
-    OptionalType,
     PythonClass,
     PythonIOOperation,
     PythonMethod,
@@ -60,8 +58,6 @@ from nagini_translation.lib.program_nodes import (
     PythonType,
     PythonVar,
     UnionType,
-    toposort_classes,
-    chain_if_stmts,
     SilverType,
 )
 from nagini_translation.lib.typedefs import (
@@ -869,11 +865,9 @@ class CallTranslator(CommonTranslator):
                     return target_class.get_func_or_method(node.func.attr)
             # Method called on an object
             receiver_class = self.get_type(node.func.value, ctx)
-            # When receiver's type is union, a method call have multiple
-            # targets, therefore None is returned in such cases; a module's
-            # member that get_target does not find is a native module's that
-            # is not modeled
-            if isinstance(receiver_class, (UnionType, PythonModule)):
+            # A module's member that get_target does not find is a native
+            # module's, which is not modeled
+            if isinstance(receiver_class, PythonModule):
                 return None
             target = receiver_class.get_predicate(node.func.attr)
             if not target:
@@ -1258,93 +1252,26 @@ class CallTranslator(CommonTranslator):
         ctx.position.pop()
         return stmts, result
 
-    def translate_call_in_union(self, arg_stmts: List[Stmt], args: List[Expr],
-                                arg_types: List[PythonType], rectype: UnionType,
-                                node: ast.Call, ctx: Context,
-                                impure: bool) -> StmtsAndExpr:
-        """
-        Translate a method call or function call when the receiver is of type
-        union. A chain of if-then-else statements or expressions will be used
-        to call the method or function of each class in the union.
-        """
-        pos = self.to_position(node, ctx)
-        info = self.no_info(ctx)
-        guard_stmts_expr = []
-        value_returned = False
-        pure = True
-
-        # For each type in union (subclasses first)
-        for type in toposort_classes(rectype.get_types() - {None}):
-
-            # Create guard checking if receiver is an instance of this type
-            guard = self.var_type_check(node.func.value.id, type, pos, ctx)
-
-            # Translate the method call (method of this type)
-            stmts, expr = self.translate_normal_call(
-                type.get_func_or_method(node.func.attr), arg_stmts, args,
-                arg_types, node, ctx, impure)
-
-            # Stores guard and translated method call as tuple
-            guard_stmts_expr.append((guard, stmts, expr))
-
-            # Calculate properties about the return value
-            value_returned = value_returned or expr is not None
-            pure = pure and len(stmts) == 0
-
-        # Sanitize return value properties
-        assert not pure or value_returned
-
-        if not pure and value_returned:
-
-            # Create a variable to assign the returned value
-            return_var = ctx.current_function.create_variable('return_var',
-                         ctx.module.global_module.classes[OBJECT_TYPE],
-                         self.translator)
-
-            for _, stmts, expr in guard_stmts_expr:
-                if expr is not None:
-
-                    # Assign the returned value to fresh variable
-                    stmts.append(self.viper.LocalVarAssign(return_var.ref(
-                                 node, ctx), expr, pos, info))
-
-        if pure:
-
-            # Chain list of guard and pure expression tuples in an if-then-else
-            # expression
-            guarded_expr = [(guard, expr) for guard, _, expr in guard_stmts_expr]
-            return [], chain_cond_exp(guarded_expr, self.viper, pos, info, ctx)
-        else:
-
-            # Chain guards and blocks in an if-then-else statement
-            guarded_blocks = [(guard, self.translate_block(stmts, pos, info))
-                              for guard, stmts, _ in guard_stmts_expr]
-            return ([chain_if_stmts(guarded_blocks, self.viper, pos, info, ctx)],
-                    return_var._ref if value_returned else None)
-
     def translate_normal_call_node(self, node: ast.Call, ctx: Context,
                                    impure=False) -> StmtsAndExpr:
         """
         Translates a call node which refers to a 'normal' function, method or predicate.
         """
-        arg_stmts, args, arg_types = self._translate_call_args(node, ctx)
+        union = self.union_split(node, ctx)
+        if union:
+            # In each case, the arguments are evaluated between the test of the
+            # receiver's type and the call.
+            called = [type.python_class.get_func_or_method(node.func.attr)
+                      for type in union.receiver_types(node.func.attr, node)]
+            fix_receiver = (bool(node.args or node.keywords) and
+                            any(method and not method.pure for method in called))
+            return self.translate_union_cases(
+                node, union, node,
+                lambda: self.translate_normal_call_node(node, ctx, impure), ctx,
+                fix_receiver)
         target = self._get_call_target(node, ctx)
+        arg_stmts, args, arg_types = self._translate_call_args(node, ctx)
         if not target:
-            # Handle method calls when receiver's type is union
-            if isinstance(node.func, ast.Attribute):
-                rectype = self.get_type(node.func.value, ctx)
-                if (isinstance(rectype, UnionType) and
-                        not isinstance(rectype, OptionalType)):
-                    # Check if the call refers to a predicate (family),
-                    # in which case we don't need special treatment.
-                    target_pred = rectype.python_class.get_predicate(node.func.attr)
-                    if target_pred:
-                        return self.translate_normal_call(target_pred, arg_stmts, args,
-                                                          arg_types, node, ctx, impure)
-                    # Otherwise apply special union treatment.
-                    return self.translate_call_in_union(arg_stmts, args, arg_types,
-                                                        rectype, node, ctx, impure)
-
             # Must be a function that exists (otherwise mypy would complain)
             # we don't know, so probably some builtin we don't support yet.
             func_name = get_func_name(node)

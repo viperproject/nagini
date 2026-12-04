@@ -5,6 +5,8 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
+import ast
+
 from contextlib import contextmanager
 from nagini_translation.lib.constants import ERROR_NAME, RESULT_NAME
 from nagini_translation.lib.io_context import IOOpenContext
@@ -30,6 +32,11 @@ class Context:
         self.current_contract_exception = None
         self.var_aliases = {}
         self.old_aliases = {}
+        # The receivers of member accesses in one case of a split on their
+        # type: their types in that case and, where they are translated, their
+        # values.
+        self.case_types = {}
+        self.case_values = {}
         self.label_aliases = {}
         self.position = []
         self.info = None
@@ -190,6 +197,20 @@ class Context:
             self.var_aliases[name] = old
         elif name in self.var_aliases:
             del self.var_aliases[name]
+
+    @contextmanager
+    def union_case(self, receiver: ast.expr, type: PythonType, value: Expr = None):
+        """Takes ``receiver`` to be of ``type``, and with ``value`` to be that."""
+        saved = (self.case_types.get(receiver), self.case_values.get(receiver))
+        self.case_types[receiver] = type
+        self.case_values[receiver] = value
+        try:
+            yield
+        finally:
+            if saved[0] is None:
+                del self.case_types[receiver], self.case_values[receiver]
+            else:
+                self.case_types[receiver], self.case_values[receiver] = saved
 
     def set_old_expr_alias(self, key: str, val: Expr) -> None:
         self._old_aliases[key] = val

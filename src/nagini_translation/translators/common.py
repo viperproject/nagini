@@ -48,7 +48,8 @@ from nagini_translation.lib.program_nodes import (
     PythonNode,
     PythonType,
     PythonVar,
-    toposort_classes,
+    type_text,
+    TypeVar,
     UnionType,
     Exit,
     PythonTryBlock,
@@ -66,11 +67,13 @@ from nagini_translation.lib.util import (
     get_exit_frames,
     InvalidProgramException,
     isStr,
+    member_access,
+    pprint,
     string_to_int,
     UnsupportedException
 )
 from nagini_translation.translators.abstract import AbstractTranslator
-from typing import List, Tuple, Union
+from typing import Callable, List, Optional, Tuple, Union
 
 
 class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
@@ -795,6 +798,119 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                                   self.no_info(ctx), type, formal_args)
         return call
 
+    def union_split(self, node: ast.expr, ctx: Context) -> Optional[UnionType]:
+        """
+        The type of the receiver of ``node``, an access or a call of a member,
+        if ``node`` is translated as a case split on it: a union, the member
+        that of each case.
+        """
+        receiver, _ = member_access(node)
+        if receiver is None:
+            return None
+        type = self.get_type(receiver, ctx)
+        if (isinstance(type, UnionType) and type.splits() and
+                not self.get_target(node, ctx)):
+            return type
+        return None
+
+    def translate_union_cases(self, member: ast.expr, type: UnionType, node: ast.AST,
+                              translate: Callable[[], StmtsAndExpr], ctx: Context,
+                              fix_receiver: bool = False) -> StmtsAndExpr:
+        """
+        Translates ``node`` as a case split on the type of the receiver of
+        ``member``, an access or a call of a member in it, of union ``type``:
+        ``translate`` translates ``node`` in each case, with the receiver of
+        that case's type. With ``fix_receiver``, the receiver is stored in a
+        variable first, so what ``translate`` evaluates before using it cannot
+        change it.
+        """
+        receiver, attr = member_access(member)
+        position = self.to_position(node, ctx)
+        stmts, value = self.translate_expr(receiver, ctx)
+        if fix_receiver:
+            object_class = ctx.module.global_module.classes[OBJECT_TYPE]
+            var = ctx.current_function.create_variable('receiver', object_class,
+                                                       self.translator)
+            stmts.append(self.viper.LocalVarAssign(var.ref(), value, position,
+                                                   self.no_info(ctx)))
+            value = var.ref()
+
+        def translate_case(case_type: PythonType) -> StmtsAndExpr:
+            with ctx.union_case(receiver, case_type, value):
+                return translate()
+
+        case_stmts, result = self.split_cases(value, pprint(receiver),
+                                              type.receiver_types(attr, node),
+                                              translate_case, node, ctx)
+        return stmts + case_stmts, result
+
+    def split_cases(self, value: Expr, value_text: str, case_types: List[PythonType],
+                    translate_case: Callable[[PythonType], StmtsAndExpr],
+                    node: ast.AST, ctx: Context,
+                    position: Position = None) -> StmtsAndExpr:
+        """
+        Translates a case split on the type of ``value``, which is
+        ``value_text`` in the source: ``translate_case`` translates the case of
+        each of ``case_types``, which are tested in order, the last one not.
+        """
+        position = self.to_position(node, ctx) if position is None else position
+        info = self.no_info(ctx)
+        cases = []
+        for case_type in case_types:
+            case_stmts, case_expr = translate_case(case_type)
+            guard_position = self.to_position(
+                node, ctx, error_string='isinstance({}, {})'.format(
+                    value_text, type_text(case_type)))
+            guard = self.type_check(value, case_type, guard_position, ctx)
+            cases.append((guard, case_stmts, case_expr))
+        exprs = [case_expr for _, _, case_expr in cases]
+        has_value = any(expr is not None for expr in exprs)
+        if has_value:
+            # A case without a value gives None.
+            exprs = [self.viper.NullLit(position, info) if expr is None else expr
+                     for expr in exprs]
+        if not any(case_stmts for _, case_stmts, _ in cases):
+            if not has_value:
+                return [], None
+            if len({expr.typ() for expr in exprs}) > 1:
+                exprs = [self.to_ref(expr, ctx) for expr in exprs]
+            guarded_exprs = [(guard, expr) for (guard, _, _), expr in zip(cases, exprs)]
+            return [], chain_cond_exp(guarded_exprs, self.viper, position, info, ctx)
+        result = None
+        if has_value:
+            object_class = ctx.module.global_module.classes[OBJECT_TYPE]
+            result = ctx.current_function.create_variable('union_result', object_class,
+                                                          self.translator).ref()
+        guarded_blocks = []
+        for (guard, case_stmts, _), expr in zip(cases, exprs):
+            if has_value:
+                case_stmts = case_stmts + [self.viper.LocalVarAssign(
+                    result, self.to_ref(expr, ctx), position, info)]
+            guarded_blocks.append((guard, self.translate_block(case_stmts, position, info)))
+        return [chain_if_stmts(guarded_blocks, self.viper, position, info, ctx)], result
+
+    def _special_method_cases(self, receiver: PythonType, name: str, function: bool,
+                              node: ast.AST, ctx: Context) -> List[PythonType]:
+        """
+        The cases of a call of the special method ``name`` (a function or not)
+        on a receiver of type ``receiver``, if it is split on the receiver's
+        type: NoneType if the receiver may be None and NoneType has the method,
+        then the cases of a union.
+        """
+        if not isinstance(receiver, UnionType):
+            return []
+        none_type = ctx.module.global_module.classes['NoneType']
+        none_method = (none_type.get_function(name) if function
+                       else none_type.get_method(name))
+        none_case = [none_type] if None in receiver.get_types() and none_method else []
+        if receiver.splits():
+            return none_case + receiver.receiver_types(name, node)
+        return none_case + [receiver.optional_type] if none_case else []
+
+    def _receiver_text(self, node: Optional[ast.AST]) -> str:
+        """The receiver of the special method that implements ``node``."""
+        return 'receiver of ' + pprint(node) if node else 'receiver'
+
     def get_function_call(self, receiver: PythonType,
                           func_name: str, args: List[Expr],
                           arg_types: List[PythonType], node: ast.AST,
@@ -803,31 +919,22 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         """
         Creates a function application of the function called func_name, with
         the given receiver and arguments. Boxes arguments if necessary, and
-        unboxed the result if needed as well. When the receiver is of union
-        type, a function call application is created for each type in the
-        union with its respective guard.
+        unboxed the result if needed as well. A receiver that may be of
+        several types gets a function application for each, with its guard
+        (``_special_method_cases``).
         """
-        if receiver and type(receiver) is UnionType:
-            position = self.to_position(node, ctx) if position is None else position
-            guarded_functions = []
-            for cls in toposort_classes(receiver.get_types() - {None}):
-
-                # Create guard checking if receiver is an instance of this class
-                guard = self.type_check(args[0], cls, position, ctx)
-
-                # Translate the function call on this particular receiver's class
-                function = self.get_function_call(cls, func_name, args,
-                                                  arg_types, node, ctx,
-                                                  position)
-
-                # Stores guard and translated function call as tuple in a list
-                guarded_functions.append((guard, function))
-
-            # Chain list of guard and function call tuples in an if-then-else
-            # expression
-            return chain_cond_exp(guarded_functions, self.viper, position,
-                                  self.no_info(ctx), ctx)
+        cases = self._special_method_cases(receiver, func_name, True, node, ctx)
+        if cases:
+            _, result = self.split_cases(
+                args[0], self._receiver_text(node), cases,
+                lambda case_type: ([], self.get_function_call(
+                    case_type, func_name, args, arg_types, node, ctx, position)),
+                node, ctx, position)
+            return result
         else:
+            if isinstance(receiver, TypeVar):
+                # Its methods are its bound's.
+                receiver = receiver.bound
             if func_name == '__eq__':
                 func_cls = receiver.get_function(func_name).cls
                 if func_cls.name == OBJECT_TYPE:
@@ -886,34 +993,23 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                         ctx: Context) -> List[Stmt]:
         """
         Creates a method call to the method called func_name, with the given
-        receiver and arguments. Boxes arguments if necessary. When the receiver
-        is of union type, a method call is created for each type in the union
-        with its respective guard.
+        receiver and arguments. Boxes arguments if necessary. A receiver that
+        may be of several types gets a method call for each, with its guard
+        (``_special_method_cases``).
         """
-        position = self.to_position(node, ctx)
-        info = self.no_info(ctx)
-        if receiver and type(receiver) is UnionType:
-            guarded_methods = []
-            for cls in toposort_classes(receiver.get_types() - {None}):
-
-                # Create guard checking if receiver is an instance of this class
-                guard = self.type_check(args[0], cls, position, ctx)
-
-                # Translate the method call on this particular receiver's class
-                method = self._get_method_call(cls, func_name, list(args), arg_types,
-                                               list(targets), node, ctx)
-
-                # Translated method call into a block
-                block = self.translate_block(method, position, info)
-
-                # Stores guard and translated method call as tuple in a list
-                guarded_methods.append((guard, block))
-
-            # Chain list of guard and function call tuples in an if-then-else
-            # statement
-            return [chain_if_stmts(guarded_methods, self.viper, position, info, ctx)]
+        cases = self._special_method_cases(receiver, func_name, False, node, ctx)
+        if cases:
+            stmts, _ = self.split_cases(
+                args[0], self._receiver_text(node), cases,
+                lambda case_type: (self.get_method_call(
+                    case_type, func_name, list(args), arg_types, list(targets), node,
+                    ctx), None),
+                node, ctx)
+            return stmts
         else:
-            # Pass-through
+            if isinstance(receiver, TypeVar):
+                # Its methods are its bound's.
+                receiver = receiver.bound
             return self._get_method_call(receiver, func_name, args, arg_types,
                                          targets, node, ctx)
 

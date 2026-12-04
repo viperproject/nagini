@@ -36,7 +36,6 @@ from nagini_translation.lib.errors import rules
 from nagini_translation.lib.program_nodes import (
     Exit,
     GenericType,
-    OptionalType,
     PythonClass,
     PythonField,
     PythonGlobalVar,
@@ -47,9 +46,6 @@ from nagini_translation.lib.program_nodes import (
     PythonType,
     TypeVar,
     PythonVar,
-    UnionType,
-    toposort_classes,
-    chain_cond_exp,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -145,6 +141,8 @@ class ExpressionTranslator(CommonTranslator):
         Translates an expression, but does so without changing the expression's
         type in any way.
         """
+        if ctx.case_values.get(node) is not None:
+            return [], ctx.case_values[node]
         method = 'translate_' + node.__class__.__name__
         visitor = getattr(self, method, self.translate_generic)
         if method in TAKES_IMPURE_ARGS:
@@ -1192,39 +1190,13 @@ class ExpressionTranslator(CommonTranslator):
             field_func = self.translate_static_field_access(field, target,
                                                             node, ctx)
             return [], field_func
-        elif (target is not None and hasattr(target, 'type') and
-                  isinstance(target.type, UnionType) and
-                  not isinstance(target.type, OptionalType)):
-            stmt, receiver = self.translate_expr(node.value, ctx,
-                                                 target_type=self.viper.Ref)
-            guarded_field_access = []
-            for recv_type in toposort_classes(target.type.get_types() - {None}):
-                # Create a guard for accessing the field according to receiver's type
-                field_guard = self.var_type_check(target.sil_name, recv_type, position, ctx)
-
-                # Access the field of the specific type
-                field = recv_type.get_field(node.attr)
-                if isinstance(field, PythonField):
-                    field_access = self.viper.FieldAccess(receiver,
-                                                          field.actual_field.sil_field,
-                                                          position, self.no_info(ctx))
-                elif isinstance(field, PythonMethod):
-                    assert False  # too lazy to implement now
-                else:
-                    field = recv_type.get_static_field(node.attr)
-                    field_access = self.translate_static_field_access(field, receiver,
-                                                                      node, ctx)
-
-                guarded_field_access.append((field_guard, field_access))
-            if len(guarded_field_access) == 1:
-                _, field_access = guarded_field_access[0]
-                return stmt, field_access
-            else:
-                return (stmt, chain_cond_exp(guarded_field_access, self.viper,
-                                             position, self.no_info(ctx), ctx))
         else:
-            # If the receiver is an ADT, attribute access is translated as deconstruction
+            union = self.union_split(node, ctx)
+            if union:
+                return self.translate_union_cases(
+                    node, union, node, lambda: self.translate_Attribute(node, ctx), ctx)
             recv_type = self.get_type(node.value, ctx)
+            # If the receiver is an ADT, attribute access is translated as deconstruction
             if isinstance(recv_type, PythonType) and recv_type.python_class.is_adt:
                 return self.translate_adt_decons(recv_type.python_class, node, position, ctx)
 

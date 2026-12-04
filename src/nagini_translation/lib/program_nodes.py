@@ -19,6 +19,7 @@ from nagini_translation.lib.constants import (
     ERROR_NAME,
     INTERNAL_NAMES,
     MODULE_VARS,
+    OBJECT_TYPE,
     PMSET_TYPE,
     PRIMITIVE_INT_TYPE,
     PRIMITIVE_PREFIX,
@@ -39,14 +40,15 @@ from nagini_translation.lib.typeinfo import TypeInfo
 from nagini_translation.lib.util import (
     get_column,
     InvalidProgramException,
+    member_access,
     SingletonFreshName,
+    UnsupportedException,
 )
 from nagini_translation.lib.views import (
     CombinedDict,
     IOOperationContentDict,
 )
 from typing import Any, Dict, List, Optional, Set, Tuple
-from toposort import toposort_flatten
 
 
 class ContainerInterface(metaclass=ABCMeta):
@@ -1044,6 +1046,46 @@ class UnionType(GenericType):
                 result |= type.get_types()
         return result
 
+    def splits(self) -> bool:
+        """
+        Whether a member access on a receiver of this type is translated as a
+        case split on the receiver's class.
+        """
+        return True
+
+    def case_types(self) -> List[PythonType]:
+        """
+        The cases of a member access on a receiver of this type: each of its
+        types besides None, subclasses first, otherwise in the union's order.
+        """
+        types = []
+        pending = list(self.type_args)
+        while pending:
+            type = pending.pop(0)
+            if isinstance(type, UnionType):
+                pending[:0] = type.type_args
+            elif type is not None and type not in types:
+                types.append(type)
+        result = []
+        while types:
+            type = next(t for t in types
+                        if not any(other.python_class is not t.python_class and
+                                   other.python_class in t.python_class.all_subclasses
+                                   for other in types))
+            result.append(type)
+            types.remove(type)
+        return result
+
+    def receiver_types(self, attr: str, node: ast.AST) -> List[PythonType]:
+        """The cases of a member access of ``attr``, whose classes all have it."""
+        result = self.case_types()
+        for type in result:
+            cls = type.python_class
+            if not (cls.get_field(attr) or cls.get_static_field(attr) or
+                    cls.get_func_or_method(attr) or cls.get_predicate(attr)):
+                raise missing_member(attr, cls, node)
+        return result
+
 
 class OptionalType(UnionType):
     """
@@ -1068,6 +1110,10 @@ class OptionalType(UnionType):
     @property
     def cls(self):
         return self.optional_type
+
+    def splits(self) -> bool:
+        # The members of a single type are looked up in that type.
+        return isinstance(self.optional_type, UnionType)
 
     def get_types(self) -> Set[PythonClass]:
         """
@@ -2064,41 +2110,84 @@ class ProgramNodeFactory:
         return PythonClass(name, superscope, node_factory, node,
                            superclass, interface)
 
-def toposort_classes(class_set: Set[PythonClass]) -> List[PythonClass]:
+def union_of(types: List[PythonType]) -> PythonType:
     """
-    Topological sorting of classes in a set, ensuring that derived classes
-    precede their base classes in the returned list. Members are
-    canonicalized to their PythonClass: callers pass union members, which
-    include GenericType instances (e.g. from Optional[Klass[T]]), and the
-    subclass relation is class-level.
+    The union of ``types``, None among them for no value: one type, a union of
+    several, Optional of either if None is among them.
     """
-    map = {}
-    class_set = {type.python_class for type in class_set}
+    cases = []
+    optional = False
+    for type in types:
+        if isinstance(type, UnionType):
+            optional = optional or None in type.get_types()
+            members = type.case_types()
+        else:
+            optional = optional or type is None
+            members = [] if type is None else [type]
+        cases.extend(member for member in members if member not in cases)
+    if not cases:
+        return None
+    result = cases[0] if len(cases) == 1 else UnionType(cases)
+    return OptionalType(result) if optional else result
 
-    for type in class_set:
-        map[type] = set(type.all_subclasses) & class_set
 
-    return list(toposort_flatten(map, False))
+def type_text(type: PythonType) -> str:
+    """The type as it is written in Python."""
+    if type is None:
+        return 'None'
+    if isinstance(type, OptionalType):
+        return 'Optional[{}]'.format(type_text(type.optional_type))
+    if isinstance(type, UnionType):
+        return 'Union[{}]'.format(', '.join(type_text(arg) for arg in type.type_args))
+    if isinstance(type, GenericType) and type.type_args:
+        return '{}[{}]'.format(type.python_class.name,
+                               ', '.join(type_text(arg) for arg in type.type_args))
+    return type.name
+
+
+def missing_member(attr: str, cls: PythonClass, node: ast.AST) -> UnsupportedException:
+    """
+    The error for an access of ``attr`` on a receiver of a union type, one of
+    whose cases, ``cls``, has no such member.
+    """
+    builtin = cls
+    while builtin and not (builtin.interface and builtin.name != OBJECT_TYPE):
+        builtin = builtin.superclass and builtin.superclass.python_class
+    if builtin is None:
+        missing = "{1} has no '{0}'"
+    elif builtin is cls:
+        missing = "the builtin {1}'s '{0}' is not modeled"
+    else:
+        missing = "{1} extends the builtin {2}, whose '{0}' is not modeled"
+    message = ("'{0}' of a receiver that may be a {1}: " + missing).format(
+        attr, cls.name, builtin and builtin.name)
+    receiver, _ = member_access(node)
+    if receiver is not None and not isinstance(receiver, ast.Name):
+        message += (' (isinstance narrows only the type of a local variable; assign the '
+                    'receiver to one)')
+    return UnsupportedException(node, message)
+
 
 def chain_if_stmts(guarded_blocks: List[Tuple[Expr, Stmt]],
                    viper, position, info, ctx) -> Stmt:
     """
     Receives a list of tuples each one containing a guard and a guarded
-    block and produces an equivalent chain of if statements.
+    block and produces an equivalent chain of if statements, in which the
+    last block runs when no other guard holds.
     """
     assert(guarded_blocks)
-    guard, then_block = guarded_blocks[0]
     if len(guarded_blocks) == 1:
-        else_block = viper.Seqn([], position, info) # Empty block
-    else:
-        else_block = chain_if_stmts(guarded_blocks[1:], viper, position, info, ctx)
+        return guarded_blocks[0][1]
+    guard, then_block = guarded_blocks[0]
+    else_block = chain_if_stmts(guarded_blocks[1:], viper, position, info, ctx)
     return viper.If(guard, then_block, else_block, position, info)
 
 def chain_cond_exp(guarded_expr: List[Tuple[Expr, Expr]],
                    viper, position, info, ctx) -> Expr:
     """
     Receives a list of tuples each one containing a guard and a guarded
-    expression and produces an equivalent chain of conditional expressions.
+    expression and produces an equivalent chain of conditional expressions,
+    in which the last expression is taken when no other guard holds.
     """
     if len(guarded_expr) == 1:
         return guarded_expr[0][1]

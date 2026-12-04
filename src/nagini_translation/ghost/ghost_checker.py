@@ -895,10 +895,9 @@ class GhostChecker(ast.NodeVisitor):
             called_type = self.get_type(call.func.value, self.ctx)
             if isinstance(called_type, PythonClass) and called_type.name in THREADING:
                 return self._check_thread_call(call)
-            elif isinstance(called_type, UnionType):
-                types = [t for t in called_type.get_types() if t is not None]
+            elif isinstance(called_type, UnionType) and called_type.splits():
                 funcs = [t.get_func_or_method(func_name) or t.get_predicate(func_name)
-                         for t in types]
+                         for t in called_type.receiver_types(func_name, call)]
                 if not funcs or None in funcs:
                     raise InvalidProgramException(call, 'invalid.ghost.call', f"Cannot resolve {func_name} of all possible types.")
                 if not self.only_equivalent_signatures(funcs):

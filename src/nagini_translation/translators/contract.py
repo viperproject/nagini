@@ -41,9 +41,6 @@ from nagini_translation.lib.program_nodes import (
     PythonMethod,
     PythonModule,
     PythonType,
-    UnionType,
-    toposort_classes,
-    chain_cond_exp,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -64,7 +61,7 @@ from nagini_translation.lib.util import (
 )
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 
 class ContractTranslator(CommonTranslator):
@@ -1130,11 +1127,33 @@ class ContractTranslator(CommonTranslator):
         call = self.get_function_call(float_class, '__isNaN', [expr], [None], node, ctx, self.to_position(node, ctx))
         return stmt, call
 
+    def _permission_member(self, node: ast.Call) -> Optional[ast.expr]:
+        """
+        The field or predicate that a call of Acc, Rd or Wildcard gives
+        permission to, or that a call of Fold, Unfold or Unfolding folds or
+        unfolds.
+        """
+        func_name = get_func_name(node)
+        if func_name in ('Fold', 'Unfold', 'Unfolding') and node.args:
+            node = node.args[0]
+            if not (isinstance(node, ast.Call) and get_func_name(node) in ('Acc', 'Rd')):
+                return node
+            func_name = get_func_name(node)
+        if func_name in ('Acc', 'Rd', 'Wildcard') and node.args:
+            return node.args[0]
+        return None
+
     def translate_contractfunc_call(self, node: ast.Call, ctx: Context,
                                     impure=False, statement=False) -> StmtsAndExpr:
         """
         Translates calls to contract functions like Result() and Acc()
         """
+        member = self._permission_member(node)
+        union = member and self.union_split(member, ctx)
+        if union:
+            return self.translate_union_cases(
+                member, union, node,
+                lambda: self.translate_contractfunc_call(node, ctx, impure, statement), ctx)
         func_name = get_func_name(node)
         if func_name in ('Result', 'ResultT'):
             return self.translate_result(node, ctx)
@@ -1155,33 +1174,6 @@ class ContractTranslator(CommonTranslator):
             if isinstance(node.args[0], ast.Call):
                 return self.translate_acc_predicate(node, perm, ctx)
             else:
-                if isinstance(node.args[0], ast.Attribute):
-                    type = self.get_type(node.args[0].value, ctx)
-                    if isinstance(type, UnionType):
-                        guarded_field_access = []
-                        stmt, receiver = self.translate_expr(node.args[0].value, ctx)
-                        for recv_type in toposort_classes(type.get_types() - {None}):
-                            target = self.get_target(node.args[0].value, ctx)
-                            field_guard = self.var_type_check(target.sil_name,
-                                                              recv_type,
-                                                              self.to_position(node, ctx),
-                                                              ctx)
-                            field = recv_type.get_field(node.args[0].attr).actual_field
-                            field_access = self.viper.FieldAccess(receiver, field.sil_field,
-                                                                  self.to_position(node, ctx),
-                                                                  self.no_info(ctx))
-                            field_acc = self._translate_acc_field(field_access,
-                                                                  field.type, perm,
-                                                                  self.to_position(node, ctx),
-                                                                  ctx)
-                            guarded_field_access.append((field_guard, field_acc))
-                        if len(guarded_field_access) == 1:
-                            _, field_acc = guarded_field_access[0]
-                            return stmt, field_acc
-                        else:
-                            return (stmt, chain_cond_exp(guarded_field_access, self.viper,
-                                                         self.to_position(node, ctx),
-                                                         self.no_info(ctx), ctx))
                 target = self.get_target(node.args[0], ctx)
                 if isinstance(target, PythonField):
                     return self.translate_acc_field(node, perm, ctx)

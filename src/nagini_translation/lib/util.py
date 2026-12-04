@@ -207,6 +207,15 @@ def get_callee(call: ast.Call) -> ast.expr:
     return call.func.value if isinstance(call.func, ast.Subscript) else call.func
 
 
+def member_access(node: ast.AST) -> Tuple[Optional[ast.expr], Optional[str]]:
+    """The receiver and the member of ``node``, if it accesses or calls a member."""
+    if isinstance(node, ast.Call):
+        node = node.func
+    if isinstance(node, ast.Attribute):
+        return node.value, node.attr
+    return None, None
+
+
 def get_func_name(stmt: ast.AST) -> Optional[str]:
     """
     Checks if stmt is a function call and returns the name of its callee

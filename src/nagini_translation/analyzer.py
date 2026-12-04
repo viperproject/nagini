@@ -41,6 +41,7 @@ from nagini_translation.lib.program_nodes import (
     Exit,
     GenericType,
     MethodType,
+    missing_member,
     NativeModule,
     OptionalType,
     ProgramNodeFactory,
@@ -56,6 +57,7 @@ from nagini_translation.lib.program_nodes import (
     PythonVar,
     PythonMethod,
     TypeVar,
+    union_of,
     UnionType,
 )
 from nagini_translation.lib.resolver import (
@@ -1780,21 +1782,16 @@ class Analyzer(ast.NodeVisitor):
                     self.track_access(node, real_target)
             else:
                 receiver = self.typeof(node.value)
-                if isinstance(receiver, PythonClass) and receiver.is_adt:
-                    return
                 if (isinstance(receiver, PythonType) and
                         node.attr in receiver.python_class.classes):
                     # The attribute names a nested class, not a field.
                     return
-                if (isinstance(receiver, UnionType) and
-                        not isinstance(receiver, OptionalType)):
-                    for type in receiver.get_types() - {None}:
-                        field = type.add_field(node.attr, node, self.typeof(node))
-                        if isinstance(field, PythonField):
-                            self.track_access(node, field)
-                else:
-                    field = receiver.python_class.add_field(node.attr, node,
-                                                            self.typeof(node))
+                for type in self._receiver_cases(receiver):
+                    if type.python_class.is_adt:
+                        # Its fields are those its NamedTuple declares.
+                        continue
+                    field = type.python_class.add_field(
+                        node.attr, node, self._member_type(type, node, receiver))
                     if isinstance(field, PythonField):
                         self.track_access(node, field)
 
@@ -2059,40 +2056,8 @@ class Analyzer(ast.NodeVisitor):
             receiver = self.typeof(node.value)
             if isinstance(receiver, PythonType) and node.attr in receiver.python_class.classes:
                 return receiver.python_class.classes[node.attr]
-            if isinstance(receiver, OptionalType):
-                receiver = receiver.optional_type
-            if isinstance(receiver, UnionType) and not isinstance(receiver, OptionalType):
-                set_of_types = set()
-                for type_in_union in receiver.get_types() - {None}:
-                    if isinstance(type_in_union, OptionalType):
-                        context = [type_in_union.optional_type.name]
-                    else:
-                        context = [type_in_union.name]
-                    type, _ = self.module.get_type(context, node.attr)
-                    set_of_types.add(self.convert_type(type, node))
-                return UnionType(list(set_of_types)) if len(set_of_types) > 1 else set_of_types.pop()
-            contexts = []
-            if isinstance(receiver, OptionalType):
-                contexts.append(receiver.optional_type.python_class.full_name)
-                rec_super = receiver.optional_type.superclass
-                module = receiver.optional_type.module
-            else:
-                contexts.append(receiver.python_class.full_name)
-                rec_super = receiver.superclass
-                module = receiver.module
-            while rec_super is not None:
-                contexts.append(rec_super.python_class.full_name)
-                rec_super = rec_super.superclass
-            bound_type_vars = None
-            if isinstance(receiver, GenericType) or (isinstance(receiver, OptionalType) and isinstance(receiver.optional_type, GenericType)):
-                gt = receiver if isinstance(receiver, GenericType) else receiver.optional_type
-                bound_type_vars = zip(gt.cls.type_vars.keys(), gt.type_args)
-                bound_type_vars = {k: v for (k, v) in bound_type_vars}
-            for context in contexts:
-                type, _ = module.get_type(context, node.attr)
-                if type:
-                    break
-            return self.convert_type(type, node, bound_type_vars)
+            return union_of([self._member_type(type, node, receiver)
+                             for type in self._receiver_cases(receiver)])
         elif isinstance(node, ast.arg):
             # Special case for cls parameter of classmethods; for those, we
             # return the type 'type[C]', where C is the class the method
@@ -2131,8 +2096,13 @@ class Analyzer(ast.NodeVisitor):
         elif isinstance(node, ast.Call) and isinstance(node.func,
                                                        ast.Attribute):
             receiver = self.typeof(node.func.value)
-            method = receiver.get_func_or_method(node.func.attr)
-            return method.type
+            types = []
+            for case in self._receiver_cases(receiver):
+                method = case.get_func_or_method(node.func.attr)
+                # A method not analyzed yet has mypy's type.
+                types.append(method.type if method else
+                             self._member_type(case, node.func, receiver, True))
+            return union_of(types)
         elif isinstance(node, ast.Call) and isinstance(node.func,
                                                        ast.Subscript):
             cls = self.get_target(node.func, self.module)
@@ -2144,6 +2114,38 @@ class Analyzer(ast.NodeVisitor):
                                        node)
         else:
             raise UnsupportedException(node)
+
+    def _receiver_cases(self, receiver: PythonType) -> List[PythonType]:
+        """The types of a receiver of type ``receiver`` a member is looked up in."""
+        return receiver.case_types() if isinstance(receiver, UnionType) else [receiver]
+
+    def _member_type(self, case: PythonType, node: ast.Attribute,
+                     receiver: PythonType, called: bool = False) -> PythonType:
+        """
+        The type of the member ``node.attr`` of ``case``, one of the
+        ``_receiver_cases`` of ``receiver``, or with ``called`` that of a call
+        of it.
+        """
+        if case.python_class.is_adt and case.python_class.get_field(node.attr):
+            return case.python_class.get_field(node.attr).type
+        contexts = [case.python_class.full_name]
+        rec_super = case.superclass
+        while rec_super is not None:
+            contexts.append(rec_super.python_class.full_name)
+            rec_super = rec_super.superclass
+        bound_type_vars = None
+        if isinstance(case, GenericType):
+            bound_type_vars = dict(zip(case.cls.type_vars.keys(), case.type_args))
+        for context in contexts:
+            type, _ = case.module.get_type(context, node.attr)
+            if type:
+                break
+        if called and self.types.is_callable_type(type):
+            # A method used before its definition is recorded as a function.
+            type = type.ret_type
+        if type is None and isinstance(receiver, UnionType) and receiver.splits():
+            raise missing_member(node.attr, case.python_class, node)
+        return self.convert_type(type, node, bound_type_vars)
 
     def _get_basic_name(self, node: Union[ast.Name, ast.Attribute]) -> str:
         """

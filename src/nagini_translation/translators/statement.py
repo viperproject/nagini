@@ -32,7 +32,6 @@ from nagini_translation.lib.constants import (
 )
 from nagini_translation.lib.program_nodes import (
     Exit,
-    OptionalType,
     PythonField,
     PythonGlobalVar,
     PythonMethod,
@@ -41,9 +40,6 @@ from nagini_translation.lib.program_nodes import (
     PythonType,
     PythonVar,
     SilverType,
-    UnionType,
-    toposort_classes,
-    chain_if_stmts,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -1435,6 +1431,18 @@ class StatementTranslator(CommonTranslator):
 
         if isinstance(lhs, ast.Subscript):
             return self._assign_with_subscript(lhs, rhs, node, ctx, allow_impure)
+        union = self.union_split(lhs, ctx)
+        if union:
+            stmts, _ = self.translate_union_cases(
+                lhs, union, node,
+                lambda: (self._assign_single_value(lhs, rhs, rhs_type, node, ctx,
+                                                   allow_impure)[0], None), ctx)
+            # The target, read after the assignment, is the value, unless
+            # reading it takes statements.
+            read_stmts, read = self.translate_expr(lhs, ctx)
+            if read_stmts:
+                return stmts, []
+            return stmts, [self.viper.EqCmp(read, rhs, position, info)]
 
         target = self.get_target(lhs, ctx)
         if isinstance(target, PythonType):
@@ -1453,25 +1461,6 @@ class StatementTranslator(CommonTranslator):
                                         getter_type, [self_arg])
             getter_equal = self.viper.EqCmp(getter, rhs, position, info)
             return arg_stmt + call, [getter_equal]
-        if isinstance(lhs, ast.Attribute):
-            type = self.get_type(lhs.value, ctx)
-            if isinstance(type, UnionType) and not isinstance(type, OptionalType):
-                stmt, receiver = self.translate_expr(lhs.value, ctx)
-                guarded_field_assign = []
-                for recv_type in toposort_classes(type.get_types() - {None}):
-                    assign_guard = self.var_type_check(lhs.value.id, recv_type, position,
-                                                       ctx)
-                    field = recv_type.get_field(lhs.attr).actual_field
-                    field_access = self.viper.FieldAccess(receiver, field.sil_field,
-                                                          position, info)
-                    permission = self.create_new_field_permission(field_access, field, node,
-                                                                  position, info, ctx)
-                    assign_stmt = self.viper.FieldAssign(field_access, rhs, position, info)
-                    block = self.translate_block([permission, assign_stmt], position, info)
-                    guarded_field_assign.append((assign_guard, block))
-                chained_field_assign = chain_if_stmts(guarded_field_assign, self.viper,
-                                                       position, info, ctx)
-                return stmt + [chained_field_assign], None
         lhs_stmt, var = self.translate_expr(lhs, ctx)
         before_assign = []
         after_assign = []
