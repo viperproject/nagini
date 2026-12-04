@@ -116,6 +116,14 @@ def dynamic_index2(t: Tuple[int, bool, int], i: int) -> int:
   k: bool = t[i] == 34
   return j + 5
 
+def negated_dynamic_index(t: Tuple[int, bool, int], i: int) -> int:
+  Requires(1 <= i and i <= 3)
+  Ensures(Implies(i == 3, Result() == t[0] + 5))
+  #:: ExpectedOutput(postcondition.violated:assertion.false)
+  Ensures(Result() >= 5)
+  j: int = t[-i]
+  return j + 5
+
 
 # The empty tuple type. Its annotation has no type arguments at all, which used
 # to make the ghost checker index into an empty list and crash the translation.

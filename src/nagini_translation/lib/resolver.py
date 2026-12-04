@@ -735,12 +735,10 @@ def _get_subscript_type(value_type: PythonType, module: PythonModule,
             if len(value_type.type_args) == 1:
                 return value_type.type_args[0]
             index = None
-            if isinstance(node.slice, ast.UnaryOp):
-                if (isinstance(node.slice.op, ast.USub) and
-                        isNum(node.slice.operand)):
-                    index = -node.slice.operand.value
-                else:
-                    raise UnsupportedException(node, 'dynamic subscript type')
+            if (isinstance(node.slice, ast.UnaryOp) and
+                    isinstance(node.slice.op, ast.USub) and
+                    isNum(node.slice.operand)):
+                index = -node.slice.operand.value
             elif isNum(node.slice):
                 index = node.slice.value
             if index is not None:
