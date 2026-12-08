@@ -138,3 +138,8 @@ def empty_tuple_result() -> Tuple[()]:
 
 def empty_tuple_distinct(t: Tuple[()], u: Tuple[int, str]) -> None:
   Assert(t is not u)
+
+
+def empty_tuple_index(t: Tuple[()], i: int) -> bool:
+  #:: ExpectedOutput(application.precondition:assertion.false)
+  return t[i] == 0

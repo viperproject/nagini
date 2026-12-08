@@ -729,11 +729,10 @@ def _get_subscript_type(value_type: PythonType, module: PythonModule,
     if isinstance(value_type, OptionalType):
         value_type = value_type.cls
     if value_type.name == TUPLE_TYPE:
+        args = value_type.type_args
         if isinstance(node, ast.Subscript):
             if isinstance(node.slice, ast.Slice):
                 raise UnsupportedException(node, 'tuple slicing')
-            if len(value_type.type_args) == 1:
-                return value_type.type_args[0]
             index = None
             if (isinstance(node.slice, ast.UnaryOp) and
                     isinstance(node.slice.op, ast.USub) and
@@ -741,12 +740,12 @@ def _get_subscript_type(value_type: PythonType, module: PythonModule,
                 index = -node.slice.operand.value
             elif isNum(node.slice):
                 index = node.slice.value
-            if index is not None:
-                return value_type.type_args[index]
-            else:
-                return common_supertype(value_type.type_args)
-        else:
-            return common_supertype(value_type.type_args)
+            if index is not None and -len(args) <= index < len(args):
+                return args[index]
+        if not args:
+            # Tuple[()] has no elements, so no element type is ever observed.
+            return module.global_module.classes[OBJECT_TYPE]
+        return common_supertype(args)
     elif isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
         return value_type
     elif value_type.name == LIST_TYPE:
