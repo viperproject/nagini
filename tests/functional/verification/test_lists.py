@@ -278,6 +278,13 @@ def test_pop_result() -> None:
     #:: ExpectedOutput(assert.failed:assertion.false)
     assert entries.pop().item == 2
 
+
+def test_unpack_list(xs: List[int]) -> None:
+    Requires(Acc(list_pred(xs)) and len(xs) == 2)
+    a, b = list(xs)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert False
+
 # TODO
 # def test_index_to_elem(l: list[int]) -> None:
 #     Requires(list_pred(l))

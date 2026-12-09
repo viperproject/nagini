@@ -332,8 +332,6 @@ PMSET_TYPE = 'PMultiset'
 
 TUPLE_TYPE = 'tuple'
 
-UNION_TYPE = 'Union'
-
 DICT_TYPE = 'dict'
 
 SET_TYPE = 'set'
@@ -456,6 +454,21 @@ IGNORED_MODULE_NAMES = {
     'sys': [],
     'types': [],
     'typing': [],
+}
+
+COMPARISON_FUNCTIONS = {
+    ast.Eq: '__eq__',
+    ast.NotEq: '__ne__',
+    ast.Gt: '__gt__',
+    ast.GtE: '__ge__',
+    ast.Lt: '__lt__',
+    ast.LtE: '__le__',
+}
+
+UNARY_OPERATOR_FUNCTIONS = {
+    ast.UAdd: '__pos__',
+    ast.USub: '__neg__',
+    ast.Invert: '__invert__',
 }
 
 LEFT_OPERATOR_FUNCTIONS = {

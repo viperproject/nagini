@@ -198,7 +198,7 @@ class SIFStatementTranslator(StatementTranslator):
                                        ctx: Context) -> Seqn:
         no_pos = self.no_position(ctx)
         no_info = self.no_info(ctx)
-        ctx_type = self.get_type(try_block.with_item.context_expr, ctx)
+        ctx_type = try_block.with_var.type
         error_var = self.get_error_var(try_block.node, ctx).ref()
         err_type_arg = self.type_factory.typeof(error_var, ctx)
 
@@ -286,8 +286,7 @@ class SIFStatementTranslator(StatementTranslator):
         no_pos = self.no_position(ctx)
         no_info = self.no_info(ctx)
         # Get context mgr
-        ctx_stmt, ctx_mgr = self.translate_expr(try_block.with_item.context_expr, ctx)
-        ctx_type = self.get_type(try_block.with_item.context_expr, ctx)
+        ctx_stmt, ctx_mgr, ctx_type = self._translate_context_manager(try_block, node, ctx)
         # Create and assign temp variable
         with_ctx = ctx.current_function.create_variable('with_ctx', ctx_type, self.translator)
         try_block.with_var = with_ctx

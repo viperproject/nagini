@@ -76,6 +76,10 @@ DEPENDENCIES_NOT_DEFINED = {
     ('application.precondition', 'assertion.false'):
         ('expression.undefined', 'missing.dependencies')
 }
+VALUE_NONE = {
+    ('application.precondition', 'assertion.false'):
+        ('expression.undefined', 'value.none')
+}
 THREAD_CREATION_ARG_TYPE = {
     ('assert.failed', 'assertion.false'):
         ('thread.creation.failed', 'invalid.argument.type')
@@ -167,6 +171,7 @@ __all__ = (
     'LOCAL_VARIABLE_NOT_DEFINED',
     'GLOBAL_NAME_NOT_DEFINED',
     'DEPENDENCIES_NOT_DEFINED',
+    'VALUE_NONE',
     'BRANCH_CONDITION_ASSERT',
     'BRANCH_RECEIVER_LOW',
     'EXCEPTION_TYPE_LOW',

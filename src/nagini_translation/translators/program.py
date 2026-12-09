@@ -488,12 +488,17 @@ class ProgramTranslator(CommonTranslator):
             return bool(annotation) and not (
                 deferred or isStr(annotation) or isNameConstant(annotation))
 
+        def add_definition_deps(annotation: ast.expr) -> None:
+            # Each class the annotation names, which evaluating it reads.
+            for node in ast.walk(annotation):
+                if isinstance(node, (ast.Name, ast.Attribute)):
+                    target = self.get_target(node, ctx)
+                    if isinstance(target, PythonClass) and not target.interface:
+                        definition_deps.add((node, target, method.module))
+
         for arg in method.args.values():
             if arg.node and evaluated(arg.node.annotation):
-                type = self.get_target(arg.node.annotation, ctx)
-                if type and not type.python_class.interface and not type.contains_type_var():
-                    definition_deps.add((arg.node.annotation, type.python_class,
-                                         method.module))
+                add_definition_deps(arg.node.annotation)
             if arg.default and not arg.default_factory:
                 ctx.current_function = DefinitionScope(arg.default)
                 stmt, expr = self.translate_expr(arg.default, ctx)
@@ -501,10 +506,7 @@ class ProgramTranslator(CommonTranslator):
                 if not stmt and expr:
                     arg.default_expr = expr
         if method.node and evaluated(method.node.returns):
-            type = self.get_target(method.node.returns, ctx)
-            if type and not type.python_class.interface and not type.contains_type_var():
-                definition_deps.add((method.node.returns, type.python_class,
-                                     method.module))
+            add_definition_deps(method.node.returns)
 
 
     def _create_predefined_fields(self,
@@ -1615,9 +1617,6 @@ class ProgramTranslator(CommonTranslator):
 
         ctx.current_function = None
 
-        domains.append(self.type_factory.create_type_domain(type_funcs,
-                                                            type_axioms, ctx))
-
         domains.append(self.create_functions_domain(func_constants, ctx))
         if ctx.are_threading_constants_used:
             domains.append(self.create_method_id_domain(threading_ids_constants, ctx))
@@ -1626,6 +1625,9 @@ class ProgramTranslator(CommonTranslator):
                                                                               ctx)
         domains.extend(adts_domains)
         functions.extend(adts_functions)
+        # Last, as it has a function for each union width used so far.
+        domains.append(self.type_factory.create_type_domain(type_funcs,
+                                                            type_axioms, ctx))
 
         converted_sil_progs = self._convert_silver_elements(sil_progs, not ignore_global, ctx)
         s_domains, s_predicates, s_functions, s_methods = converted_sil_progs

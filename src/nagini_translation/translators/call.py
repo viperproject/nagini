@@ -8,7 +8,7 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 import ast
 import copy
 from collections import OrderedDict
-from typing import Dict, List, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 from nagini_contracts.contracts import (
     CONTRACT_FUNCS,
@@ -47,6 +47,7 @@ from nagini_translation.lib.constants import (
     TYPE_TYPE,
 )
 from nagini_translation.lib.errors import rules
+from nagini_translation.lib.resolver import assigned_type, lookup_scopes
 from nagini_translation.lib.program_nodes import (
     Exit,
     GenericType,
@@ -56,9 +57,11 @@ from nagini_translation.lib.program_nodes import (
     PythonMethod,
     PythonModule,
     PythonType,
+    PythonNode,
     PythonVar,
     UnionType,
     SilverType,
+    same_in_cases,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -408,9 +411,9 @@ class CallTranslator(CommonTranslator):
         stmts = []
         if node.args:
             assert len(node.args) == 1
-            arg_stmt, arg_val = self.translate_expr(node.args[0], ctx)
+            arg_stmt, contents, arg_type = self.translate_without_none(node.args[0],
+                                                                       node, ctx)
             stmts.extend(arg_stmt)
-            contents = arg_val
         list_class = ctx.module.global_module.classes[LIST_TYPE]
         res_var = ctx.current_function.create_variable('list',
                                                        list_class, self.translator)
@@ -419,12 +422,8 @@ class CallTranslator(CommonTranslator):
                                            [], targets, node, ctx)
         stmts.extend(constr_call)
         # Inhale the type of the newly created list (including type arguments)
-        list_type = self.get_type(node, ctx)
-        if node._parent:
-            if isinstance(node._parent, ast.Assign) and len(node._parent.targets) == 1:
-                list_type = self.get_type(node._parent.targets[0], ctx)
-            elif isinstance(node._parent, ast.AnnAssign):
-                list_type = self.get_type(node._parent.target, ctx)
+        list_type = (assigned_type(node, LIST_TYPE, *lookup_scopes(ctx)) or
+                     self.get_type(node, ctx))
         position = self.to_position(node, ctx)
         info = self.no_info(ctx)
         result_var = res_var.ref(node, ctx)
@@ -440,7 +439,6 @@ class CallTranslator(CommonTranslator):
             content_field = self.viper.FieldAccess(result_var, seq_field, position, info)
             stmts.append(self.viper.FieldAssign(content_field, havoc_var.ref(), position,
                                                 info))
-            arg_type = self.get_type(node.args[0], ctx)
             arg_seq, _ = self.get_sequence(arg_type, contents, None, node, ctx, position)
             res_seq, _ = self.get_sequence(list_type, result_var, None, node, ctx, position)
             seq_equal = self.viper.EqCmp(arg_seq, res_seq, position, info)
@@ -473,9 +471,9 @@ class CallTranslator(CommonTranslator):
         stmts = []
         if node.args:
             assert len(node.args) == 1
-            arg_stmt, arg_val = self.translate_expr(node.args[0], ctx)
+            arg_stmt, contents, arg_type = self.translate_without_none(node.args[0],
+                                                                       node, ctx)
             stmts.extend(arg_stmt)
-            contents = arg_val
         set_class = ctx.module.global_module.classes[SET_TYPE]
         res_var = ctx.current_function.create_variable('set',
             set_class, self.translator)
@@ -484,12 +482,8 @@ class CallTranslator(CommonTranslator):
                                            [], targets, node, ctx)
         stmts.extend(constr_call)
         # Inhale the type of the newly created set (including type arguments)
-        set_type = self.get_type(node, ctx)
-        if node._parent:
-            if isinstance(node._parent, ast.Assign) and len(node._parent.targets) == 1:
-                set_type = self.get_type(node._parent.targets[0], ctx)
-            elif isinstance(node._parent, ast.AnnAssign):
-                set_type = self.get_type(node._parent.target, ctx)
+        set_type = (assigned_type(node, SET_TYPE, *lookup_scopes(ctx)) or
+                    self.get_type(node, ctx))
         position = self.to_position(node, ctx)
         info = self.no_info(ctx)
         result_var = res_var.ref(node, ctx)
@@ -505,7 +499,6 @@ class CallTranslator(CommonTranslator):
             content_field = self.viper.FieldAccess(result_var, set_field, position, info)
             stmts.append(self.viper.FieldAssign(content_field, havoc_var.ref(), position,
                                                 info))
-            arg_type = self.get_type(node.args[0], ctx)
             quant_var_name = ctx.actual_function.get_fresh_name('item')
             quant_var = self.viper.LocalVar(quant_var_name, self.viper.Ref, position,
                                             info)
@@ -578,8 +571,7 @@ class CallTranslator(CommonTranslator):
         pos = self.to_position(node, ctx, rules=rules.INHALE_TO_CALL)
         info = self.no_info(ctx)
         result_type = self.get_type(node, ctx)
-        arg_type = self.get_type(node.args[0], ctx)
-        arg_stmt, arg = self.translate_expr(node.args[0], ctx)
+        arg_stmt, arg, arg_type = self.translate_without_none(node.args[0], node, ctx)
         if len(node.args) == 2:
             start_stmt, start = self.translate_expr(node.args[1], ctx, self.viper.Int)
             arg_stmt = arg_stmt + start_stmt
@@ -1519,7 +1511,7 @@ class CallTranslator(CommonTranslator):
             assert_none = self.viper.Assert(is_none, group_none_pos, info)
             thread_arg_stmts.append(assert_none)
 
-        target = self.get_target(target_arg, ctx)
+        target = self._thread_target(target_arg, ctx)
         if not isinstance(target, PythonMethod):
             raise InvalidProgramException(node, 'invalid.thread.creation')
         if target.pure or target.predicate:
@@ -1541,6 +1533,19 @@ class CallTranslator(CommonTranslator):
             else:
                 raise InvalidProgramException(node, 'invalid.thread.creation')
         return thread_arg_stmts, meth_args, target
+
+    def _thread_target(self, node: ast.expr, ctx: Context) -> Optional[PythonNode]:
+        """
+        What ``node``, a thread's target method, refers to: of a method of a
+        receiver of union type, the one of each case, if the same.
+        """
+        target = self.get_target(node, ctx)
+        if target is None and isinstance(node, ast.Attribute):
+            receiver_type = self.get_type(node.value, ctx)
+            if isinstance(receiver_type, PythonType):
+                target = same_in_cases(receiver_type,
+                                       lambda case: case.python_class.get_func_or_method(node.attr))
+        return target
 
     def _translate_thread_creation(self, node: ast.Call,
                                    ctx: Context) -> StmtsAndExpr:
@@ -1619,7 +1624,7 @@ class CallTranslator(CommonTranslator):
         # Resolve list of possible target methods.
         method_options = []
         for arg in node.args:
-            target = self.get_target(arg, ctx)
+            target = self._thread_target(arg, ctx)
             if not (isinstance(target, PythonMethod) and not target.pure and
                         not target.predicate):
                 raise InvalidProgramException(node, 'invalid.thread.start')
@@ -1707,7 +1712,7 @@ class CallTranslator(CommonTranslator):
         # Resolve list of possible thread target methods.
         method_options = []
         for arg in node.args:
-            target = self.get_target(arg, ctx)
+            target = self._thread_target(arg, ctx)
             if not (isinstance(target, PythonMethod) and not target.pure and
                         not target.predicate):
                 raise InvalidProgramException(node, 'invalid.thread.join')

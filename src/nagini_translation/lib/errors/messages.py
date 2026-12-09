@@ -156,6 +156,8 @@ REASONS = {
         lambda n: 'Global name may not have been defined.',
     'missing.dependencies':
         lambda n: 'Global dependencies may not be defined.',
+    'value.none':
+        lambda n: '{} might be None.'.format(pprint(n)),
     'internal':
         lambda n: 'Internal Viper error.',
     'qp.not.injective':

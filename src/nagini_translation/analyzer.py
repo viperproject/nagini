@@ -56,6 +56,7 @@ from nagini_translation.lib.program_nodes import (
     PythonType,
     PythonVar,
     PythonMethod,
+    same_in_cases,
     TypeVar,
     union_of,
     UnionType,
@@ -1343,6 +1344,8 @@ class Analyzer(ast.NodeVisitor):
                 continue
             type_var.type_expr = self.create_type_var_definition(type_var,
                                                                  node_type)
+            if type_var.type_expr:
+                type_var.target_node = node
         alts = self.get_alt_types(node)
         self.current_function.args[node.arg].alt_types = alts
 
@@ -1354,7 +1357,8 @@ class Analyzer(ast.NodeVisitor):
         given type var when given the type of the defining expression, which has
         type ``node_type``.
         """
-        if isinstance(node_type, PythonClass):
+        if isinstance(node_type, (PythonClass, UnionType)):
+            # A union's type arguments are not those of its value's type.
             return None
         if isinstance(node_type, GenericType):
             for i, arg in enumerate(node_type.type_args):
@@ -1404,9 +1408,9 @@ class Analyzer(ast.NodeVisitor):
                     res_type = self.get_target(node.args[0], self.stmt_container)
                     if self.current_function.type is None:
                         raise InvalidProgramException(node, 'invalid.result')
-                    expected_type_name = self.current_function.type.python_class.name
-                    declared_type_name = res_type.name
-                    if expected_type_name != declared_type_name:
+                    result_type = self.current_function.type
+                    if (result_type.splits() or
+                            result_type.python_class.name != res_type.name):
                         raise InvalidProgramException(node, 'invalid.result.type')
                     assert isinstance(node.args[1], ast.Lambda)
                     if len(node.args[1].args.args) != 1:
@@ -1477,18 +1481,19 @@ class Analyzer(ast.NodeVisitor):
             except:
                 # type computation is not implemented fully here, so this may fail
                 recv_type = None
-            if node.attr in ('start', 'join') and (recv_type is None or recv_type.python_class.name == 'Thread'):
+            cases = [None] if recv_type is None else recv_type.case_types()
+            if node.attr in ('start', 'join'):
                 # Thread operations interact with obligations
-                return True
+                return any(case is None or case.python_class.name == 'Thread'
+                           for case in cases)
             elif node.attr in ('release', 'acquire'):
                 # Lock operations interact with obligations
-                if recv_type is None:
-                    return True
-                while recv_type is not None:
-                    if recv_type.python_class.name == 'Lock':
-                        return True
-                    recv_type = recv_type.superclass
-                return False
+                for case in cases:
+                    while case is not None:
+                        if case.python_class.name == 'Lock':
+                            return True
+                        case = case.superclass
+                return recv_type is None
         return False
 
     def _get_parent_of_type(self, node: ast.AST, typ: type) -> ast.AST:
@@ -1782,11 +1787,9 @@ class Analyzer(ast.NodeVisitor):
                     self.track_access(node, real_target)
             else:
                 receiver = self.typeof(node.value)
-                if (isinstance(receiver, PythonType) and
-                        node.attr in receiver.python_class.classes):
-                    # The attribute names a nested class, not a field.
+                if self._nested_class(receiver, node.attr):
                     return
-                for type in self._receiver_cases(receiver):
+                for type in receiver.case_types():
                     if type.python_class.is_adt:
                         # Its fields are those its NamedTuple declares.
                         continue
@@ -2054,10 +2057,11 @@ class Analyzer(ast.NodeVisitor):
             return self.convert_type(type, node)
         elif isinstance(node, ast.Attribute):
             receiver = self.typeof(node.value)
-            if isinstance(receiver, PythonType) and node.attr in receiver.python_class.classes:
-                return receiver.python_class.classes[node.attr]
+            nested = self._nested_class(receiver, node.attr)
+            if nested:
+                return nested
             return union_of([self._member_type(type, node, receiver)
-                             for type in self._receiver_cases(receiver)])
+                             for type in receiver.case_types()])
         elif isinstance(node, ast.arg):
             # Special case for cls parameter of classmethods; for those, we
             # return the type 'type[C]', where C is the class the method
@@ -2097,7 +2101,7 @@ class Analyzer(ast.NodeVisitor):
                                                        ast.Attribute):
             receiver = self.typeof(node.func.value)
             types = []
-            for case in self._receiver_cases(receiver):
+            for case in receiver.case_types():
                 method = case.get_func_or_method(node.func.attr)
                 # A method not analyzed yet has mypy's type.
                 types.append(method.type if method else
@@ -2115,15 +2119,20 @@ class Analyzer(ast.NodeVisitor):
         else:
             raise UnsupportedException(node)
 
-    def _receiver_cases(self, receiver: PythonType) -> List[PythonType]:
-        """The types of a receiver of type ``receiver`` a member is looked up in."""
-        return receiver.case_types() if isinstance(receiver, UnionType) else [receiver]
+    def _nested_class(self, receiver: PythonType, attr: str) -> Optional[PythonClass]:
+        """
+        The class ``attr`` names in the class of a receiver of type ``receiver``,
+        the same in each case.
+        """
+        if not isinstance(receiver, PythonType):
+            return None
+        return same_in_cases(receiver, lambda case: case.python_class.classes.get(attr))
 
     def _member_type(self, case: PythonType, node: ast.Attribute,
                      receiver: PythonType, called: bool = False) -> PythonType:
         """
         The type of the member ``node.attr`` of ``case``, one of the
-        ``_receiver_cases`` of ``receiver``, or with ``called`` that of a call
+        ``case_types`` of ``receiver``, or with ``called`` that of a call
         of it.
         """
         if case.python_class.is_adt and case.python_class.get_field(node.attr):

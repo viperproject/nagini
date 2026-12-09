@@ -37,9 +37,11 @@ from nagini_translation.lib.program_nodes import (
     PythonMethod,
     PythonModule,
     PythonNode,
+    PythonTryBlock,
     PythonType,
     PythonVar,
     SilverType,
+    type_text,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -59,9 +61,11 @@ from nagini_translation.lib.util import (
     is_type_checking_block,
     isEllipsis,
     isStr,
+    pprint,
     UNKNOWN_ELEMENT_TYPE,
     UnsupportedException,
 )
+from nagini_translation.lib.resolver import operator_method
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
 from nagini_translation.lib.errors import rules
@@ -438,8 +442,8 @@ class StatementTranslator(CommonTranslator):
             if self._is_runtime_defined(decl):
                 continue
             module_set = mod.names_var[1]
-            decl_ids = self.extract_identifiers(ref, dep_pos, info)
-            for decl_id in decl_ids:
+            decl_id = self.extract_identifier(ref, dep_pos, info)
+            if decl_id is not None:
                 contains = self._is_defined(decl_id, module_set, dep_pos, info)
                 deps_defined = self.viper.And(deps_defined, contains, dep_pos, info)
         return [self.viper.Assert(deps_defined, dep_pos, info)]
@@ -449,58 +453,62 @@ class StatementTranslator(CommonTranslator):
         return []
 
     def translate_stmt_Delete(self, node: ast.Delete, ctx: Context) -> List[Stmt]:
-        result = []
+        return [stmt for t in node.targets for stmt in self._translate_delete(t, node, ctx)]
+
+    def _translate_delete(self, t: ast.expr, node: ast.Delete, ctx: Context) -> List[Stmt]:
         info = self.no_info(ctx)
         full_perm = self.viper.FullPerm(self.no_position(ctx), info)
-        for t in node.targets:
-            if isinstance(t, ast.Subscript):
-                target_cls = self.get_type(t.value, ctx)
-                lhs_stmt, target_expr = self.translate_expr(t.value, ctx)
-                if isinstance(t.slice, ast.Slice):
-                    if t.slice.step:
-                        raise UnsupportedException(node, 'slice step')
-                    slice_class = ctx.module.global_module.classes['slice']
-                    null = self.viper.NullLit(self.no_position(ctx),
-                                              self.no_info(ctx))
-                    start = stop = null
-                    start_stmt = stop_stmt = []
-                    if t.slice.lower:
-                        start_stmt, start = self.translate_expr(t.slice.lower, ctx)
-                    if t.slice.upper:
-                        stop_stmt, stop = self.translate_expr(t.slice.upper, ctx)
-                    slice_expr = self.get_function_call(
-                        slice_class, '__create__', [start, stop], [None, None],
-                        t.slice, ctx)
-                    call = self.get_method_call(target_cls, '__delitem_slice__',
-                                                [target_expr, slice_expr],
-                                                [None, None], [], t, ctx)
-                    result.extend(lhs_stmt + start_stmt + stop_stmt + call)
-                    continue
-                ind_stmt, index = self.translate_expr(t.slice, ctx)
-                call = self.get_method_call(target_cls, '__delitem__',
-                                            [target_expr, index], [None, None],
-                                            [], t, ctx)
-                result.extend(lhs_stmt + ind_stmt + call)
-                continue
-            target = self.get_target(t, ctx)
-            if isinstance(target, PythonField):
-                pos = self.to_position(t, ctx)
-                # assume t is an ast.Attribute
-                stmts, receiver = self.translate_expr(t.value, ctx)
-                result.extend(stmts)
-                rec_type = self.get_type(t.value, ctx)
-                python_field = rec_type.get_field(t.attr)
-                field = self.viper.Field(python_field.sil_name,
-                                         self.translate_type(python_field.type, ctx),
-                                         pos, info)
-                field_acc = self.viper.FieldAccess(receiver, field, pos, info)
-                field_acc_pred = self.viper.FieldAccessPredicate(field_acc, full_perm,
-                                                                 pos, info)
-                result.append(self.viper.Exhale(field_acc_pred, pos, info))
-                may_set = self.get_may_set_predicate(receiver, python_field, ctx, pos)
-                result.append(self.viper.Inhale(may_set, pos, info))
-            else:
-                raise UnsupportedException(node, 'del is only supported for object fields and subscripts')
+        if isinstance(t, ast.Subscript):
+            target_cls = self.get_type(t.value, ctx)
+            lhs_stmt, target_expr = self.translate_expr(t.value, ctx)
+            if isinstance(t.slice, ast.Slice):
+                if t.slice.step:
+                    raise UnsupportedException(node, 'slice step')
+                slice_class = ctx.module.global_module.classes['slice']
+                null = self.viper.NullLit(self.no_position(ctx),
+                                          self.no_info(ctx))
+                start = stop = null
+                start_stmt = stop_stmt = []
+                if t.slice.lower:
+                    start_stmt, start = self.translate_expr(t.slice.lower, ctx)
+                if t.slice.upper:
+                    stop_stmt, stop = self.translate_expr(t.slice.upper, ctx)
+                slice_expr = self.get_function_call(
+                    slice_class, '__create__', [start, stop], [None, None],
+                    t.slice, ctx)
+                call = self.get_method_call(target_cls, '__delitem_slice__',
+                                            [target_expr, slice_expr],
+                                            [None, None], [], t, ctx)
+                return lhs_stmt + start_stmt + stop_stmt + call
+            ind_stmt, index = self.translate_expr(t.slice, ctx)
+            call = self.get_method_call(target_cls, '__delitem__',
+                                        [target_expr, index], [None, None],
+                                        [], t, ctx)
+            return lhs_stmt + ind_stmt + call
+        union = self.union_split(t, ctx)
+        if union:
+            stmts, _ = self.translate_union_cases(
+                t, union, t, lambda: (self._translate_delete(t, node, ctx), None), ctx)
+            return stmts
+        target = self.get_target(t, ctx)
+        if not isinstance(target, PythonField):
+            raise UnsupportedException(node, 'del is only supported for object fields and subscripts')
+        result = []
+        pos = self.to_position(t, ctx)
+        # assume t is an ast.Attribute
+        stmts, receiver = self.translate_expr(t.value, ctx)
+        result.extend(stmts)
+        rec_type = self.get_type(t.value, ctx)
+        python_field = rec_type.get_field(t.attr)
+        field = self.viper.Field(python_field.sil_name,
+                                 self.translate_type(python_field.type, ctx),
+                                 pos, info)
+        field_acc = self.viper.FieldAccess(receiver, field, pos, info)
+        field_acc_pred = self.viper.FieldAccessPredicate(field_acc, full_perm,
+                                                         pos, info)
+        result.append(self.viper.Exhale(field_acc_pred, pos, info))
+        may_set = self.get_may_set_predicate(receiver, python_field, ctx, pos)
+        result.append(self.viper.Inhale(may_set, pos, info))
         return result
 
     def translate_stmt_AugAssign(self, node: ast.AugAssign,
@@ -514,13 +522,23 @@ class StatementTranslator(CommonTranslator):
         stmt, right = self.translate_expr(node.value, ctx)
 
         inplace_func_name = INPLACE_OPERATOR_FUNCTIONS[type(node.op)]
-        inplace_func = left_type.get_compatible_func_or_method(inplace_func_name, [left_type, right_type])
-        if inplace_func:
-            call_stmt, result = self.get_func_or_method_call(left_type, inplace_func_name, [left, right], [left_type, right_type], node, ctx)
-            stmt += call_stmt
-        else:
-            op_stmt, result = self.translate_operator(left, right, left_type, right_type, node, ctx)
-            stmt += op_stmt
+
+        def inplace(left_type: PythonType, right_type: PythonType) -> bool:
+            return bool(left_type.get_compatible_func_or_method(inplace_func_name,
+                                                                [left_type, right_type]))
+
+        def translate(values: List[Expr], types: List[PythonType]) -> StmtsAndExpr:
+            if inplace(*types):
+                return self.get_func_or_method_call(types[0], inplace_func_name, values,
+                                                    types, node, ctx)
+            return self.translate_operator(*values, *types, node, ctx)
+
+        op_stmt, result = self.split_operands(
+            [(pprint(node.target), left, left_type), (pprint(node.value), right, right_type)],
+            translate,
+            lambda *types: inplace(*types) or operator_method(node.op, *types) is not None,
+            node, ctx)
+        stmt += op_stmt
 
         result = self.to_ref(result, ctx)
         assign_stmts, _ = self.assign_to(node.target, result, None, None, right_type,
@@ -836,8 +854,8 @@ class StatementTranslator(CommonTranslator):
         end_label = ctx.actual_function.get_fresh_name('loop_end')
         node.post_label = post_label
         node.end_label = end_label
-        iterable_type = self.get_type(node.iter, ctx)
-        iterable_stmt, iterable = self.translate_expr(node.iter, ctx)
+        iterable_stmt, iterable, iterable_type = self.translate_without_none(node.iter,
+                                                                              node.iter, ctx)
         iterable_var = ctx.current_function.create_variable('iterable', iterable_type,
                                                            self.translator, True)
         iterable_assign = self.viper.LocalVarAssign(iterable_var.ref(), iterable,
@@ -971,18 +989,29 @@ class StatementTranslator(CommonTranslator):
                                       self.no_info(ctx))
         return stmt + [assertion]
 
+    def _translate_context_manager(self, try_block: PythonTryBlock, node: ast.With,
+                                   ctx: Context) -> Tuple[List[Stmt], Expr, PythonType]:
+        """
+        The translation and the type of the context manager of ``node``, whose
+        ``__enter__`` gives a value.
+        """
+        context_expr = try_block.with_item.context_expr
+        stmts, value, type = self.translate_without_none(context_expr, context_expr, ctx)
+        if type.splits():
+            raise UnsupportedException(node, 'with statement on a context manager of '
+                                             'type {}'.format(type_text(type)))
+        if type.get_method('__enter__').type is None:
+            raise UnsupportedException(node, 'with statement on an __enter__ that returns None')
+        return stmts, value, type
+
     def translate_stmt_With(self, node: ast.With, ctx: Context) -> List[Stmt]:
         try_block = self._get_try_block(node, ctx)
         assert try_block
         # Get context mgr
-        ctx_stmt, ctx_mgr = self.translate_expr(try_block.with_item.context_expr,
-                                                ctx)
-        ctx_type = self.get_type(try_block.with_item.context_expr, ctx)
+        ctx_stmt, ctx_mgr, ctx_type = self._translate_context_manager(try_block, node, ctx)
         enter_method = ctx_type.get_method('__enter__')
         # Create temp var
         enter_res_type = enter_method.type
-        if enter_res_type is None:
-            raise UnsupportedException(node, 'with statement on an __enter__ that returns None')
         with_ctx = ctx.current_function.create_variable('with_ctx',
                                                          ctx_type,
                                                          self.translator)

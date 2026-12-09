@@ -48,7 +48,7 @@ from nagini_translation.lib.views import (
     CombinedDict,
     IOOperationContentDict,
 )
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 
 class ContainerInterface(metaclass=ABCMeta):
@@ -379,6 +379,21 @@ class PythonType(metaclass=ABCMeta):
     def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
         return {}
 
+    def splits(self) -> bool:
+        """
+        Whether what a value of this type does depends on which of several
+        types it has: a union's (``UnionType.case_types``).
+        """
+        return False
+
+    def case_types(self) -> List['PythonType']:
+        """The cases of a member access on a receiver of this type: itself."""
+        return [self]
+
+    def value_types(self, none_type: 'PythonClass') -> List['PythonType']:
+        """The types a value of this type may have, ``none_type`` for None."""
+        return [self]
+
 
 class SilverType(PythonType):
     """
@@ -678,10 +693,7 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
 
         param_types = [arg.type for arg in func.get_args()]
         for param_type, arg_type in zip(param_types, arg_types):
-            if isinstance(param_type, UnionType):
-                if not any([arg_type.try_box().issubtype(union_type_part.try_box()) for union_type_part in param_type.get_types()]):
-                    return None
-            elif not arg_type.try_box().issubtype(param_type.try_box()):
+            if not arg_type.try_box().issubtype(param_type.try_box()):
                 return None
 
         return func
@@ -772,6 +784,8 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
     def issubtype(self, cls: 'PythonClass') -> bool:
         if cls is self:
             return True
+        if isinstance(cls, UnionType):
+            return subtype_of_union(self, cls)
         if self.superclass is None:
             return False
         return self.superclass.issubtype(cls)
@@ -919,18 +933,7 @@ class GenericType(PythonType):
         return self.python_class.get_method(name)
 
     def has_function(self, name: str) -> bool:
-        """
-        Check if all types of the generic type have a function with the given
-        name.
-        """
-        if isinstance(self, UnionType):
-            types_set = self.get_types() - {None}
-            result = len(types_set) > 0
-            for type in types_set:
-                result = result and type.python_class.has_function(name)
-            return result
-        else:
-            return self.cls.has_function(name)
+        return self.cls.has_function(name)
 
     def get_function(self, name: str) -> Optional['PythonMethod']:
         """
@@ -963,6 +966,8 @@ class GenericType(PythonType):
         return self.python_class.get_predicate(name)
 
     def issubtype(self, other: PythonType) -> bool:
+        if isinstance(other, UnionType):
+            return subtype_of_union(self, other)
         if isinstance(other, GenericType):
             if self.python_class.issubtype(other.cls):
                 if self.type_args == other.type_args:
@@ -989,17 +994,17 @@ class GenericType(PythonType):
 
 class UnionType(GenericType):
     """
-    A special case of a generic type for union types. Behaves like any generic
-    type named 'Union' with the given type arguments in most scenarios, but
-    if you look up methods/functions/..., it will give you those offered by
-    the common superclass of all its arguments (which should always exist and
-    be 'object' if there is no other connection).
-    In the special case of an optional type, it will just give you all the
-    members of the non-None option.
+    A union of its type arguments. It has no class of its own: what a value of
+    it does depends on the case it is in (``case_types``), so a member access,
+    operator or special method on one is split on the cases, and asking it
+    for its class (``cls``, and so its members) raises. A value that may be
+    None is checked not to be where None has no such member.
+    ``common_superclass`` is the closest class all its cases share, for the
+    uses that want that.
     """
     def __init__(self, args: List[PythonType]) -> None:
         self.name = 'Union'
-        self._cls = None
+        self._common_superclass = None
         self.module = next(x for x in args if x is not None).module
         self.type_args = args
         self.exact_length = True
@@ -1013,23 +1018,43 @@ class UnionType(GenericType):
 
     @property
     def cls(self):
-        if self._cls is None:
-            # Get common supertype of all types in the union.
-            args = self.type_args
-            cls = next(x for x in args if x is not None)
-            if isinstance(cls, GenericType):
-                cls = cls.cls
-            for type_option in args:
-                if type_option:
-                    if isinstance(type_option, GenericType):
-                        type_option = type_option.cls
-                    cls = cls.get_common_superclass(type_option)
-            self._cls = cls
-        return self._cls
+        raise TypeError('{} has no class of its own: split on its cases or take its '
+                        'common_superclass()'.format(type_text(self)))
 
-    @property
-    def python_class(self) -> PythonClass:
-        return self.cls.python_class
+    def common_superclass(self) -> 'PythonClass':
+        """The closest class all its types besides None extend."""
+        if self._common_superclass is None:
+            cls = None
+            for type in self.case_types():
+                type = type.python_class
+                cls = type if cls is None else cls.get_common_superclass(type)
+            self._common_superclass = cls
+        return self._common_superclass
+
+    def may_be_none(self) -> bool:
+        return None in self.get_types()
+
+    def non_none(self) -> PythonType:
+        """The union of its types besides None."""
+        return union_of(self.case_types())
+
+    def value_types(self, none_type: 'PythonClass') -> List[PythonType]:
+        return ([none_type] if self.may_be_none() else []) + self.case_types()
+
+    def issubtype(self, other: PythonType) -> bool:
+        """Whether each of its types is a subtype of ``other``."""
+        if self.may_be_none() and not (
+                other.may_be_none() if isinstance(other, UnionType)
+                else other.python_class.name in (OBJECT_TYPE, 'NoneType')):
+            return False
+        return all(type.issubtype(other) for type in self.case_types())
+
+    def __hash__(self) -> int:
+        return hash((frozenset(self.case_types()), self.may_be_none()))
+
+    def __eq__(self, other) -> bool:
+        return (isinstance(other, UnionType) and self.may_be_none() == other.may_be_none() and
+                set(self.case_types()) == set(other.case_types()))
 
     def get_types(self) -> Set[PythonClass]:
         """
@@ -1047,10 +1072,6 @@ class UnionType(GenericType):
         return result
 
     def splits(self) -> bool:
-        """
-        Whether a member access on a receiver of this type is translated as a
-        case split on the receiver's class.
-        """
         return True
 
     def case_types(self) -> List[PythonType]:
@@ -1080,20 +1101,13 @@ class UnionType(GenericType):
         """The cases of a member access of ``attr``, whose classes all have it."""
         result = self.case_types()
         for type in result:
-            cls = type.python_class
-            if not (cls.get_field(attr) or cls.get_static_field(attr) or
-                    cls.get_func_or_method(attr) or cls.get_predicate(attr)):
-                raise missing_member(attr, cls, node)
+            if not has_member(type.python_class, attr):
+                raise missing_member(attr, type.python_class, node)
         return result
 
 
 class OptionalType(UnionType):
-    """
-    A special case of a union type for optional types, i.e., unions of some type
-    and NoneType. Will behave like a normal union type. If you look up methods
-    etc., it will behave like its type argument (e.g., Optional[C] would behave
-    like C).
-    """
+    """A union of some type and NoneType."""
     def __init__(self, typ: PythonType) -> None:
         super().__init__([typ])
         self.type_args = [None, typ]
@@ -1101,19 +1115,6 @@ class OptionalType(UnionType):
 
     def substitute(self, types: Dict['TypeVar', 'PythonType']):
         return OptionalType(self.optional_type.substitute(types))
-
-    def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
-        # Optional[C[T]] behaves like C[T]; the inherited implementation
-        # would zip C's type variables against this union's [None, typ].
-        return self.optional_type.get_bound_type_vars()
-
-    @property
-    def cls(self):
-        return self.optional_type
-
-    def splits(self) -> bool:
-        # The members of a single type are looked up in that type.
-        return isinstance(self.optional_type, UnionType)
 
     def get_types(self) -> Set[PythonClass]:
         """
@@ -2109,6 +2110,27 @@ class ProgramNodeFactory:
                             interface=False):
         return PythonClass(name, superscope, node_factory, node,
                            superclass, interface)
+
+def has_member(cls: PythonClass, attr: str) -> bool:
+    return bool(cls.get_field(attr) or cls.get_static_field(attr) or
+                cls.get_func_or_method(attr) or cls.get_predicate(attr))
+
+
+def same_in_cases(type: PythonType, lookup: Callable[[PythonType], Any]) -> Any:
+    """
+    ``lookup`` of ``type``; of a union, its result in each case, if the same,
+    otherwise None.
+    """
+    results = {lookup(case) for case in type.case_types()}
+    return results.pop() if len(results) == 1 else None
+
+
+def subtype_of_union(type: PythonType, union: UnionType) -> bool:
+    """Whether ``type``, which is not a union, is a subtype of one of ``union``'s types."""
+    if type.python_class.name == 'NoneType' and union.may_be_none():
+        return True
+    return any(type.issubtype(case) for case in union.case_types())
+
 
 def union_of(types: List[PythonType]) -> PythonType:
     """

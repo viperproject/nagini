@@ -1,6 +1,8 @@
 # Any copyright is dedicated to the Public Domain.
 # http://creativecommons.org/publicdomain/zero/1.0/
 
+from typing import Optional
+
 from nagini_contracts.contracts import *
 from nagini_contracts.thread import Thread, MayStart, getArg, getMethod
 from nagini_contracts.obligations import MustTerminate
@@ -54,3 +56,9 @@ def client_create_wrong_arg(b: bool) -> Thread:
         #:: ExpectedOutput(thread.creation.failed:invalid.argument.type)
         t = Thread(None, decr, args=(cl, cl))
     return t
+
+
+def client_optional_receiver(cl: Optional[Cell]) -> Thread:
+    Requires(cl is not None)
+    Ensures(MayStart(Result()))
+    return Thread(None, target=cl.incr, args=(3,))

@@ -37,6 +37,9 @@ class Context:
         # values.
         self.case_types = {}
         self.case_values = {}
+        # Whether a trigger is translated: it is not evaluated, so its
+        # expressions are not checked to be defined.
+        self.in_trigger = False
         self.label_aliases = {}
         self.position = []
         self.info = None
@@ -211,6 +214,16 @@ class Context:
                 del self.case_types[receiver], self.case_values[receiver]
             else:
                 self.case_types[receiver], self.case_values[receiver] = saved
+
+    @contextmanager
+    def translating_trigger(self):
+        """Translates what is translated in it as part of a trigger."""
+        saved = self.in_trigger
+        self.in_trigger = True
+        try:
+            yield
+        finally:
+            self.in_trigger = saved
 
     def set_old_expr_alias(self, key: str, val: Expr) -> None:
         self._old_aliases[key] = val

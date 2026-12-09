@@ -19,6 +19,7 @@ from nagini_translation.lib.program_nodes import (
     PythonClass,
     PythonType,
     TypeVar,
+    UnionType,
 )
 from nagini_translation.lib.util import UnsupportedException
 from nagini_translation.lib.viper_ast import ViperAST
@@ -31,12 +32,12 @@ class TypeDomainFactory:
     Creates domain functions and axioms that represent the Python/mypy type
     system within Viper.
     """
-    UNION_TYPE_SIZE = 4
-
     def __init__(self, viper: ViperAST, translator: 'Translator') -> None:
         self.viper = viper
         self.type_domain = 'PyType'
         self.translator = translator
+        # The number of types of the widest union a type literal names.
+        self.widest_union = 0
 
     def no_position(self, ctx: Context) -> 'silver.ast.Position':
         return self.translator.no_position(ctx)
@@ -62,9 +63,6 @@ class TypeDomainFactory:
             self.create_subtype_exclusion_propagation_axiom(ctx),
             self.create_object_eq_is_identity_axiom(ctx),
         ]
-        result.extend(self.create_union_basic_axioms(ctx))
-        result.extend(self.create_union_subtype_axioms(ctx))
-        result.extend(self.create_subtype_union_axioms(ctx))
         return result
 
     def get_default_functions(self,
@@ -79,18 +77,18 @@ class TypeDomainFactory:
             self.basic_func(ctx),
             self.inherits_object_eq_func(ctx),
         ]
-        result.extend(self.union_funcs(ctx))
         return result
 
     def union_funcs(self, ctx: Context) -> List['silver.ast.DomainFunc']:
         """
-        Creates UNION_TYPE_SIZE functions of the following form:
+        Creates functions of the following form, for each n up to the widest
+        union:
         function union_type_n(arg_1: PyType, ..., arg_n: PyType): PyType
         """
         result = []
         position, info = self.no_position(ctx), self.no_info(ctx)
         args = []
-        for i in range(1, self.UNION_TYPE_SIZE + 1):
+        for i in range(1, self.widest_union + 1):
             arg = self.viper.LocalVarDecl('arg_' + str(i), self.type_type(),
                                           position, info)
             args.append(arg)
@@ -103,7 +101,7 @@ class TypeDomainFactory:
     def create_union_basic_axioms(self,
             ctx: Context) -> List['silver.ast.DomainAxiom']:
         """
-        Creates UNION_TYPE_SIZE axioms of the following form:
+        Creates axioms of the following form, for each n up to the widest union:
         (forall arg_1: PyType, ..., arg_n: PyType ::
         { union_type_n(arg_1, ..., arg_n)) }
           get_basic(union_type_n(arg_1, ..., arg_n)) ==
@@ -115,7 +113,7 @@ class TypeDomainFactory:
         args = []
         union_basic = self.viper.DomainFuncApp('union_basic', [], self.type_type(),
                                                position, info, self.type_domain)
-        for i in range(1, self.UNION_TYPE_SIZE + 1):
+        for i in range(1, self.widest_union + 1):
             arg_decl = self.viper.LocalVarDecl('arg_' + str(i), self.type_type(),
                                                 position, info)
             arg = self.viper.LocalVar('arg_' + str(i), self.type_type(), position,
@@ -139,7 +137,7 @@ class TypeDomainFactory:
     def create_union_subtype_axioms(self,
             ctx: Context) -> List['silver.ast.DomainAxiom']:
         """
-        Creates UNION_TYPE_SIZE axioms of the following form:
+        Creates axioms of the following form, for each n up to the widest union:
         (forall arg_1: PyType, ..., arg_n: PyType, X: PyType ::
         { issubtype(X, union_type_n(arg_1, ..., arg_n)) }
           issubtype(X, union_type_n(arg_1, ..., arg_n)) ==
@@ -153,7 +151,7 @@ class TypeDomainFactory:
         sub_decl = self.viper.LocalVarDecl('X', self.type_type(), position,
                                            info)
         sub_var = self.viper.LocalVar('X', self.type_type(), position, info)
-        for i in range(1, self.UNION_TYPE_SIZE + 1):
+        for i in range(1, self.widest_union + 1):
             arg_decl = self.viper.LocalVarDecl('arg_' + str(i), self.type_type(),
                                                 position, info)
             arg = self.viper.LocalVar('arg_' + str(i), self.type_type(), position,
@@ -185,7 +183,8 @@ class TypeDomainFactory:
     def create_subtype_union_axioms(self,
                                     ctx: Context) -> List['silver.ast.DomainAxiom']:
         """
-            Creates UNION_TYPE_SIZE axioms of the following form:
+            Creates axioms of the following form, for each n up to the widest
+            union:
             (forall arg_1: PyType, ..., arg_n: PyType, X: PyType ::
             { issubtype(union_type_n(arg_1, ..., arg_n), X) }
               issubtype(union_type_n(arg_1, ..., arg_n), X) ==
@@ -199,7 +198,7 @@ class TypeDomainFactory:
         sub_decl = self.viper.LocalVarDecl('X', self.type_type(), position,
                                            info)
         sub_var = self.viper.LocalVar('X', self.type_type(), position, info)
-        for i in range(1, self.UNION_TYPE_SIZE + 1):
+        for i in range(1, self.widest_union + 1):
             arg_decl = self.viper.LocalVarDecl('arg_' + str(i), self.type_type(),
                                                position, info)
             arg = self.viper.LocalVar('arg_' + str(i), self.type_type(), position,
@@ -356,6 +355,11 @@ class TypeDomainFactory:
     def create_type_domain(self, type_funcs: List['silver.ast.DomainFunc'],
                            type_axioms: List['silver.ast.DomainAxiom'],
                            ctx: Context) -> 'silver.ast.Domain':
+        """The type domain, with the union functions every type literal needs."""
+        type_funcs = type_funcs + self.union_funcs(ctx)
+        type_axioms = (type_axioms + self.create_union_basic_axioms(ctx) +
+                       self.create_union_subtype_axioms(ctx) +
+                       self.create_subtype_union_axioms(ctx))
         result = self.viper.Domain(self.type_domain, type_funcs, type_axioms,
                                    [], self.no_position(ctx), self.no_info(ctx))
         return result
@@ -913,11 +917,11 @@ class TypeDomainFactory:
             # we say that lhs is None or it has the given type.
             none_part = self.viper.EqCmp(lhs, self.viper.NullLit(position, info),
                                          position, info)
-            just_part = self.subtype_check(type_func, type.cls, position, ctx,
+            just_part = self.subtype_check(type_func, type.optional_type, position, ctx,
                                            concrete=concrete)
             return self.viper.Or(none_part, just_part, position, info)
         # Enums cannot be subclassed, so we can use exact type equality
-        if type.python_class.enum:
+        if not isinstance(type, UnionType) and type.python_class.enum:
             concrete = True
         return self.subtype_check(type_func, type, position, ctx,
                                   concrete=concrete)
@@ -959,6 +963,11 @@ class TypeDomainFactory:
                     raise UnsupportedException(node, "Unsupported reference to generic type without type arguments.")
                 for index, arg in enumerate(type.type_vars):
                     args.append(self.get_type_arg(alias, type, index, ctx))
+        if isinstance(type, UnionType):
+            self.widest_union = max(self.widest_union, len(args))
+            return self.viper.DomainFuncApp('union_type_' + str(len(args)), args,
+                                            self.type_type(), position, info,
+                                            self.type_domain)
         if type.python_class.name == TUPLE_TYPE:
             if isinstance(type, GenericType) and not type.exact_length:
                 seq_arg = args[0]
@@ -974,9 +983,7 @@ class TypeDomainFactory:
             else:
                 seq_arg = self.viper.EmptySeq(self.type_type(), position, info)
             args = [seq_arg]
-        if type.name == 'Union':
-            type_func_name = 'union_type_' + str(len(args))
-        elif type.name == TUPLE_TYPE and isinstance(type, GenericType) and not type.exact_length:
+        if type.name == TUPLE_TYPE and isinstance(type, GenericType) and not type.exact_length:
             type_func_name = "tuple_var"
         else:
             type_func_name = type.python_class.sil_name

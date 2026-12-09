@@ -88,7 +88,7 @@ def null_test(b: bool) -> None:
     c1 = Class1()
     c2 = c1 if b else None
     c1.get_c2_impure()
-    #:: ExpectedOutput(call.precondition:assertion.false)
+    #:: ExpectedOutput(expression.undefined:value.none)
     c2.get_c2_impure()
 
 
@@ -96,5 +96,5 @@ def null_test_pure(b: bool) -> None:
     c1 = Class1()
     c2 = c1 if b else None
     c1.get_c2()
-    #:: ExpectedOutput(application.precondition:assertion.false)
+    #:: ExpectedOutput(expression.undefined:value.none)
     c2.get_c2()

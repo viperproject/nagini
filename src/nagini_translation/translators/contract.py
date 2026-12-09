@@ -35,12 +35,12 @@ from nagini_translation.lib.constants import (
     THREAD_START_PRED,
 )
 from nagini_translation.lib.program_nodes import (
-    OptionalType,
     PythonField,
     PythonGlobalVar,
     PythonMethod,
     PythonModule,
     PythonType,
+    same_in_cases,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -223,9 +223,8 @@ class ContractTranslator(CommonTranslator):
             else:
                 rec_stmt, receiver = self.translate_expr(call.func.value, ctx)
                 assert not rec_stmt
-                receiver_class = self.get_type(call.func.value, ctx)
                 name = call.func.attr
-                pred = receiver_class.get_predicate(name)
+                pred = self.get_target(call.func, ctx)
                 args = [receiver] + args
         else:
             raise UnsupportedException(node)
@@ -307,7 +306,8 @@ class ContractTranslator(CommonTranslator):
             raise InvalidProgramException(node.args[0], 'purity.violated')
         if not isStr(node.args[1]):
             raise InvalidProgramException(node.args[1], 'invalid.may.set')
-        field = rec_type.get_field(node.args[1].value)
+        field = same_in_cases(rec_type,
+                              lambda case: case.python_class.get_field(node.args[1].value))
         if not field:
             raise InvalidProgramException(node.args[1], 'invalid.may.set')
         may_set_pred = self.get_may_set_predicate(rec, field, ctx, pos)
@@ -336,7 +336,8 @@ class ContractTranslator(CommonTranslator):
             raise InvalidProgramException(node.args[0], 'purity.violated')
         if not isStr(node.args[1]):
             raise InvalidProgramException(node.args[1], 'invalid.may.create')
-        field = rec_type.get_field(node.args[1].value)
+        field = same_in_cases(rec_type,
+                              lambda case: case.python_class.get_field(node.args[1].value))
         if not field:
             raise InvalidProgramException(node.args[1], 'invalid.may.create')
         return [], self.get_may_set_predicate(rec, field, ctx, pos)
@@ -638,7 +639,7 @@ class ContractTranslator(CommonTranslator):
                         # also use for the domain of the forall quantifier.
                         assert len(inner.comparators) == 1
                         lhs_stmt, lhs = self.translate_expr(inner.left, ctx)
-                        part_stmt, part, _, valid = self._create_quantifier_contains_expr(
+                        part_stmt, part, _, _, valid = self._create_quantifier_contains_expr(
                             lhs, inner.comparators[0], ctx)
                         if part_stmt:
                             raise InvalidProgramException(inner,
@@ -661,13 +662,15 @@ class ContractTranslator(CommonTranslator):
     def _create_quantifier_contains_expr(self, e: Expr,
                                          domain_node: ast.AST,
                                          ctx: Context,
-                                         trigger=False) -> Tuple[List[Stmt], Expr, Expr, bool]:
+                                         trigger=False) -> Tuple[List[Stmt], Expr, Expr, Expr, bool]:
         """
         Creates the left hand side of the implication in a quantifier
         expression, which says that e is an element of the given domain.
-        The two expressions are 1) a version of the contains expression well-suited
-        to be a trigger, and 2) one well-suited to be the left hand side of
-        a body implication (see https://github.com/marcoeilers/nagini/pull/289).
+        The three expressions are 1) a version of the contains expression well-suited
+        to be a trigger, 2) one well-suited to be the left hand side of
+        a body implication (see https://github.com/marcoeilers/nagini/pull/289),
+        as a trigger, and 3) the latter as that left hand side; only it checks
+        that the domain is not None.
         The last return value specifies if the returned expression is
         recommended to be used as a trigger.
         """
@@ -688,19 +691,24 @@ class ContractTranslator(CommonTranslator):
             result = self.type_check(ref_var, dom_target, pos, ctx, False)
             # Not recommended as a trigger, since it's very broad and will get triggered
             # a lot.
-            return [], result, result, False
+            return [], result, result, result, False
         dom_stmt, domain = self.translate_expr(domain_node, ctx)
-        dom_type = self.get_type(domain_node, ctx)
-        result_trigger, result_lhs = self.get_quantifier_lhs(ref_var, dom_type, domain, domain_node, ctx, pos,
-                                         trigger)
+        domain, dom_type = self.without_none(domain, self.get_type(domain_node, ctx),
+                                             pprint(domain_node), domain_node, ctx)
+        with ctx.translating_trigger():
+            _, trigger_domain = self.translate_expr(domain_node, ctx)
+        result_trigger, lhs_trigger = self.get_quantifier_lhs(
+            ref_var, dom_type, trigger_domain, domain_node, ctx, pos, trigger)
+        _, result_lhs = self.get_quantifier_lhs(ref_var, dom_type, domain, domain_node,
+                                                ctx, pos, trigger)
         if domain_old:
             result_trigger = self.viper.Old(result_trigger, pos, info)
+            lhs_trigger = self.viper.Old(lhs_trigger, pos, info)
             result_lhs = self.viper.Old(result_lhs, pos, info)
-        return dom_stmt, result_trigger, result_lhs, True
+        return dom_stmt, result_trigger, lhs_trigger, result_lhs, True
 
     def translate_to_multiset(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
-        coll_type = self.get_type(node.args[0], ctx)
-        stmt, arg = self.translate_expr(node.args[0], ctx)
+        stmt, arg, coll_type = self._translate_collection(node, ctx)
         # Use the same sequence conversion as for iterating over the
         # iterable (which gives no information about order for unordered types).
         seq_call, _ = self.get_sequence(coll_type, arg, None, node, ctx)
@@ -721,14 +729,17 @@ class ContractTranslator(CommonTranslator):
                                         node, ctx)
         return stmt, result
 
+    def _translate_collection(self, node: ast.Call,
+                              ctx: Context) -> Tuple[List[Stmt], Expr, PythonType]:
+        """
+        The translation and the type of the collection a call ``node`` of a
+        contract function converts, checked not to be None.
+        """
+        return self.translate_without_none(node.args[0], node, ctx)
+
     def translate_to_sequence(self, node: ast.Call,
                               ctx: Context) -> StmtsAndExpr:
-        coll_type = self.get_type(node.args[0], ctx)
-        if isinstance(coll_type, OptionalType):
-            # An Optional's type_args are [None, typ]; element types must come
-            # from the underlying collection type.
-            coll_type = coll_type.optional_type
-        stmt, arg = self.translate_expr(node.args[0], ctx)
+        stmt, arg, coll_type = self._translate_collection(node, ctx)
         # Use the same sequence conversion as for iterating over the
         # iterable (which gives no information about order for unordered types).
         seq_call, _ = self.get_sequence(coll_type, arg, None, node, ctx)
@@ -746,10 +757,7 @@ class ContractTranslator(CommonTranslator):
         return stmt, result
     
     def translate_to_set(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
-        coll_type = self.get_type(node.args[0], ctx)
-        if isinstance(coll_type, OptionalType):
-            coll_type = coll_type.optional_type
-        stmt, arg = self.translate_expr(node.args[0], ctx)
+        stmt, arg, coll_type = self._translate_collection(node, ctx)
         if coll_type.name == PSET_TYPE:
             return stmt, arg
         if coll_type.name not in (SET_TYPE, DICT_TYPE):
@@ -770,11 +778,7 @@ class ContractTranslator(CommonTranslator):
 
     def translate_to_int_sequence(self, node: ast.Call,
                               ctx: Context) -> StmtsAndExpr:
-        coll_type = self.get_type(node.args[0], ctx)
-        if isinstance(coll_type, OptionalType):
-            coll_type = coll_type.optional_type
-        stmt, arg = self.translate_expr(node.args[0], ctx)
-        
+        stmt, arg, coll_type = self._translate_collection(node, ctx)
         seq_call = self.get_int_sequence(coll_type, arg, node, ctx)
         seq_class = ctx.module.global_module.classes[PBYTESEQ_TYPE]
         if coll_type.name == BYTEARRAY_TYPE:
@@ -980,7 +984,8 @@ class ContractTranslator(CommonTranslator):
             body_stmt, rhs = self.translate_expr(lambda_.body.elts[0], ctx,
                                                  self.viper.Bool, impure)
 
-            triggers = self._translate_triggers(lambda_.body, node, ctx)
+            with ctx.translating_trigger():
+                triggers = self._translate_triggers(lambda_.body, node, ctx)
         else:
             body_type = self.get_type(lambda_.body, ctx)
             if not body_type or body_type.name != BOOL_TYPE:
@@ -996,20 +1001,19 @@ class ContractTranslator(CommonTranslator):
 
         lhs = None
 
-        lhs_exprs = []
+        lhs_triggers = []
         trigger_exprs = []
         for i, domain_node in enumerate(domain_nodes):
-            dom_stmt, cur_lhs_trigger, cur_lhs_expr, always_use = self._create_quantifier_contains_expr(vrs[i].ref(),
+            dom_stmt, cur_trigger, cur_lhs_trigger, cur_lhs_expr, always_use = self._create_quantifier_contains_expr(vrs[i].ref(),
                                                                                   domain_node,
                                                                                   ctx)
             if dom_stmt:
                 raise InvalidProgramException(domain_node,
                                               'purity.violated')
             cur_lhs_expr = self.unwrap(cur_lhs_expr)
-            cur_lhs_trigger = self.unwrap(cur_lhs_trigger)
             lhs = cur_lhs_expr if lhs is None else self.viper.And(lhs, cur_lhs_expr, self.no_position(ctx), self.no_info(ctx))
-            lhs_exprs.append(cur_lhs_expr)
-            trigger_exprs.append(cur_lhs_trigger)
+            lhs_triggers.append(self.unwrap(cur_lhs_trigger))
+            trigger_exprs.append(self.unwrap(cur_trigger))
 
         implication = self.viper.Implies(lhs, rhs, self.to_position(node, ctx),
                                          self.no_info(ctx))
@@ -1025,8 +1029,8 @@ class ContractTranslator(CommonTranslator):
                 trigger = self.viper.Trigger(trigger_exprs, self.no_position(ctx),
                                                  self.no_info(ctx))
                 triggers = [trigger] + triggers
-                if trigger_exprs != lhs_exprs:
-                    trigger = self.viper.Trigger(lhs_exprs, self.no_position(ctx),
+                if trigger_exprs != lhs_triggers:
+                    trigger = self.viper.Trigger(lhs_triggers, self.no_position(ctx),
                                                  self.no_info(ctx))
                     triggers = [trigger] + triggers
             except Exception:
@@ -1065,7 +1069,8 @@ class ContractTranslator(CommonTranslator):
             body_stmt, rhs = self.translate_expr(lambda_.body.elts[0], ctx,
                                                  self.viper.Bool, impure)
 
-            triggers = self._translate_triggers(lambda_.body, node, ctx)
+            with ctx.translating_trigger():
+                triggers = self._translate_triggers(lambda_.body, node, ctx)
         else:
             body_type = self.get_type(lambda_.body, ctx)
             if not body_type or body_type.name != BOOL_TYPE:
@@ -1079,13 +1084,14 @@ class ContractTranslator(CommonTranslator):
             raise InvalidProgramException(node, 'purity.violated')
 
 
-        dom_stmt, lhs_trigger, lhs_expr, always_use = self._create_quantifier_contains_expr(var.ref(),
+        dom_stmt, trigger_expr, lhs_trigger, lhs_expr, always_use = self._create_quantifier_contains_expr(var.ref(),
                                                                           domain_node,
                                                                           ctx)
         if dom_stmt:
             raise InvalidProgramException(domain_node,
                                           'purity.violated')
         lhs_expr = self.unwrap(lhs_expr)
+        trigger_expr = self.unwrap(trigger_expr)
         lhs_trigger = self.unwrap(lhs_trigger)
 
         implication = self.viper.And(lhs_expr, rhs, self.to_position(node, ctx),
@@ -1099,11 +1105,11 @@ class ContractTranslator(CommonTranslator):
             try:
                 # Depending on the collection expression, this doesn't always
                 # work (malformed trigger); in that case, we just don't do it.
-                trigger = self.viper.Trigger([lhs_trigger], self.no_position(ctx),
+                trigger = self.viper.Trigger([trigger_expr], self.no_position(ctx),
                                                  self.no_info(ctx))
                 triggers = [trigger] + triggers
-                if lhs_trigger != lhs_expr:
-                    trigger = self.viper.Trigger([lhs_expr], self.no_position(ctx),
+                if trigger_expr != lhs_trigger:
+                    trigger = self.viper.Trigger([lhs_trigger], self.no_position(ctx),
                                                  self.no_info(ctx))
                     triggers = [trigger] + triggers
             except Exception:
@@ -1151,9 +1157,11 @@ class ContractTranslator(CommonTranslator):
         member = self._permission_member(node)
         union = member and self.union_split(member, ctx)
         if union:
+            # A permission to a member of None does not hold; it is not a use.
             return self.translate_union_cases(
                 member, union, node,
-                lambda: self.translate_contractfunc_call(node, ctx, impure, statement), ctx)
+                lambda: self.translate_contractfunc_call(node, ctx, impure, statement), ctx,
+                check_none=False)
         func_name = get_func_name(node)
         if func_name in ('Result', 'ResultT'):
             return self.translate_result(node, ctx)

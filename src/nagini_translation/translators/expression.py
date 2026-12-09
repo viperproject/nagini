@@ -12,6 +12,7 @@ from nagini_translation.lib.constants import (
     BOXED_PRIMITIVES,
     BYTES_TYPE,
     CHECK_DEFINED_FUNC,
+    COMPARISON_FUNCTIONS,
     DICT_TYPE,
     ELLIPSIS_TYPE,
     FLOAT_TYPE,
@@ -31,8 +32,10 @@ from nagini_translation.lib.constants import (
     THREAD_DOMAIN,
     TUPLE_TYPE,
     TYPE_TYPE,
+    UNARY_OPERATOR_FUNCTIONS,
 )
 from nagini_translation.lib.errors import rules
+from nagini_translation.lib.resolver import operator_method
 from nagini_translation.lib.program_nodes import (
     Exit,
     GenericType,
@@ -46,6 +49,7 @@ from nagini_translation.lib.program_nodes import (
     PythonType,
     TypeVar,
     PythonVar,
+    type_text,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -65,12 +69,13 @@ from nagini_translation.lib.util import (
     isStr,
     join_three_expressions,
     join_expressions,
+    pprint,
     TYPE_CHECKING_USE,
     UnsupportedException,
 )
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
-from typing import List, Tuple, Union
+from typing import List, Optional, Tuple, Union
 from math import isnan, isinf
 
 
@@ -193,16 +198,18 @@ class ExpressionTranslator(CommonTranslator):
                 result_var, list_type, element_var, body, filter_cond, node, ctx)
         return stmt, result_var.ref()
 
-    def _comp_iter_type(self, node: ast.AST, ctx: Context) -> GenericType:
-        """The comprehension's iterable type. Only generic collection instances
-        carry the element type the inhale needs."""
-        iter_type = self.get_type(node.generators[0].iter, ctx)
-        if isinstance(iter_type, GenericType):
-            return iter_type
+    def _translate_comp_iter(self, node: ast.AST,
+                             ctx: Context) -> Tuple[List[Stmt], Expr, GenericType]:
+        """The translation and the type of the comprehension's iterable. Only
+        generic collection instances carry the element type the inhale needs."""
+        iter_stmt, iter, iter_type = self.translate_without_none(node.generators[0].iter,
+                                                                  node, ctx)
+        if isinstance(iter_type, GenericType) and not iter_type.splits():
+            return iter_stmt, iter, iter_type
         hint = ('; iterate a list, or build the result with a while loop'
                 if iter_type.name == 'range' else '')
         raise UnsupportedException(
-            node, 'comprehension over {}{}'.format(iter_type.name, hint))
+            node, 'comprehension over {}{}'.format(type_text(iter_type), hint))
 
     def _create_list_comp_inhale(self, result_var: PythonVar, list_type: PythonType,
                                  element_var: PythonVar, body: Expr, node: ast.ListComp,
@@ -226,9 +233,8 @@ class ExpressionTranslator(CommonTranslator):
         type_and_perm = self.viper.And(type_check, acc_pred, position, info)
         result_len = self.get_function_call(list_class, '__len__', [result_var.ref()],
                                             [None], node, ctx)
-        iter_stmt, iter = self.translate_expr(node.generators[0].iter, ctx)
-        iter_type = self._comp_iter_type(node, ctx)
-        sil_seq, _ = self.get_sequence(iter_type.python_class, iter, None, node, ctx,
+        iter_stmt, iter, iter_type = self._translate_comp_iter(node, ctx)
+        sil_seq, _ = self.get_sequence(iter_type, iter, None, node, ctx,
                                     position)
         seq_len = self.viper.SeqLength(sil_seq, position, info)
         len_equal = self.viper.EqCmp(self.to_int(result_len, ctx), seq_len, position,
@@ -283,9 +289,8 @@ class ExpressionTranslator(CommonTranslator):
                                                    self.viper.FullPerm(position, info),
                                                    position, info)
         type_and_perm = self.viper.And(type_check, acc_pred, position, info)
-        iter_stmt, iter = self.translate_expr(node.generators[0].iter, ctx)
-        iter_type = self._comp_iter_type(node, ctx)
-        sil_seq, _ = self.get_sequence(iter_type.python_class, iter, None, node, ctx,
+        iter_stmt, iter, iter_type = self._translate_comp_iter(node, ctx)
+        sil_seq, _ = self.get_sequence(iter_type, iter, None, node, ctx,
                                        position)
         seq_len = self.viper.SeqLength(sil_seq, position, info)
         result_len = self.viper.SeqLength(field_acc, position, info)
@@ -399,9 +404,8 @@ class ExpressionTranslator(CommonTranslator):
         field_acc = self.viper.FieldAccess(result_var.ref(), acc_field, position, info)
         type_check = self.type_check(result_var.ref(), result_type, position, ctx)
         # Iterate over the source.
-        iter_stmt, iter = self.translate_expr(node.generators[0].iter, ctx)
-        iter_type = self._comp_iter_type(node, ctx)
-        sil_seq, _ = self.get_sequence(iter_type.python_class, iter, None, node, ctx,
+        iter_stmt, iter, iter_type = self._translate_comp_iter(node, ctx)
+        sil_seq, _ = self.get_sequence(iter_type, iter, None, node, ctx,
                                        position)
         seq_len = self.viper.SeqLength(sil_seq, position, info)
         int_class = ctx.module.global_module.classes[PRIMITIVE_INT_TYPE]
@@ -885,6 +889,8 @@ class ExpressionTranslator(CommonTranslator):
         target_stmt, target = self.translate_expr(node.value, ctx,
                                                   target_type=self.viper.Ref)
         if isinstance(node.slice, ast.Slice):
+            target, target_type = self.without_none(target, target_type,
+                                                    pprint(node.value), node, ctx)
             return self._translate_slice_subscript(node, target, target_type,
                                                    target_stmt, ctx)
 
@@ -916,12 +922,12 @@ class ExpressionTranslator(CommonTranslator):
                                        node.slice, ctx)
         args = [target, slice]
         stmt = target_stmt + start_stmt + stop_stmt
-        getitem = target_type.get_func_or_method('__getitem_slice__')
+        getitem = (None if target_type.splits() else
+                   target_type.get_func_or_method('__getitem_slice__'))
         if getitem is None:
             # Only builtin sequence types model slicing.
             raise UnsupportedException(
-                node, "slice expressions on type '{}'".format(
-                    getattr(target_type, 'name', target_type)))
+                node, "slice expressions on type '{}'".format(type_text(target_type)))
         if not getitem.pure:
             result_var = ctx.current_function.create_variable(
                 'slice_res', target_type, self.translator)
@@ -1230,17 +1236,10 @@ class ExpressionTranslator(CommonTranslator):
         
         stmt, expr = self.translate_expr(node.operand, ctx)
         operand_type = self.get_type(node.operand, ctx)
-
-        if isinstance(node.op, ast.UAdd):
-            func_name = '__pos__'
-        elif isinstance(node.op, ast.USub):
-            func_name = '__neg__'
-        elif isinstance(node.op, ast.Invert):
-            func_name = '__invert__'
-        else:
-            raise UnsupportedException(node, f"Unsupported unary operator {node.op}")
-
-        return self.get_func_or_method_call(operand_type, func_name, [expr], [operand_type], node, ctx)
+        func_name = UNARY_OPERATOR_FUNCTIONS[type(node.op)]
+        call_stmts, call = self.get_func_or_method_call(operand_type, func_name, [expr],
+                                                        [operand_type], node, ctx)
+        return stmt + call_stmts, call
 
     def translate_IfExp(self, node: ast.IfExp, ctx: Context,
                         impure=False) -> StmtsAndExpr:
@@ -1278,8 +1277,11 @@ class ExpressionTranslator(CommonTranslator):
         stmt = left_stmt + right_stmt
         left_type = self.get_type(node.left, ctx)
         right_type = self.get_type(node.right, ctx)
-        op_stmt, result = self.translate_operator(left, right, left_type,
-                                                  right_type, node, ctx)
+        op_stmt, result = self.split_operands(
+            [(pprint(node.left), left, left_type), (pprint(node.right), right, right_type)],
+            lambda values, types: self.translate_operator(*values, *types, node, ctx),
+            lambda *types: operator_method(node.op, *types) is not None,
+            node, ctx)
         return stmt + op_stmt, result
 
     def _is_primitive_operation(self, op: ast.operator, left_type: PythonType,
@@ -1336,36 +1338,23 @@ class ExpressionTranslator(CommonTranslator):
                                                          node.op, position, ctx)
             return stmt, result
         
-        if left_type == right_type or isinstance(right_type, TypeVar):
+        selected = operator_method(node.op, left_type, right_type)
+        if selected is None:
+            # Neither operand models this operator (e.g. '%'-formatting on str).
+            raise UnsupportedException(node, self._binop_error(node, left_type, right_type))
+        _, reflected = selected
+        if reflected:
+            func_name = RIGHT_OPERATOR_FUNCTIONS[type(node.op)]
+            receiver, args, arg_types = right_type, [right, left], [right_type, left_type]
+        else:
             func_name = LEFT_OPERATOR_FUNCTIONS[type(node.op)]
+            receiver, args, arg_types = left_type, [left, right], [left_type, right_type]
             if (isinstance(node.op, ast.Pow) and left_type.python_class.name == INT_TYPE and
                     isinstance(node.right, ast.Constant) and isinstance(node.right.value, int)):
                 func_name = "__pow_unrolled__"
-            call_stmt, call = self.get_func_or_method_call(left_type, func_name, [left, right], [left_type, right_type], node, ctx)
-            if call is None:
-                raise UnsupportedException(node, self._binop_error(node, left_type, right_type))
-            return stmt + call_stmt, call
-
-        else:
-            right_func_name = RIGHT_OPERATOR_FUNCTIONS[type(node.op)]
-            right_func = right_type.get_compatible_func_or_method(right_func_name, [right_type, left_type])
-
-            if right_type.issubtype(left_type) and right_func:
-                base_right_func = left_type.get_compatible_func_or_method(right_func_name, [right_type, left_type])
-                if right_func.overrides or base_right_func == None:
-                    call_stmt, call = self.get_func_or_method_call(right_type, right_func_name, [right, left], [right_type, left_type], node, ctx)
-                    return stmt + call_stmt, call
-
-            left_func_name = LEFT_OPERATOR_FUNCTIONS[type(node.op)]
-            left_func = left_type.get_compatible_func_or_method(LEFT_OPERATOR_FUNCTIONS[type(node.op)], [left_type, right_type])
-            if left_func:
-                call_stmt, call = self.get_func_or_method_call(left_type, left_func_name, [left, right], [left_type, right_type], node, ctx)
-                return stmt + call_stmt, call
-            if right_func:
-                call_stmt, call = self.get_func_or_method_call(right_type, right_func_name, [right, left], [right_type, left_type], node, ctx)
-                return stmt + call_stmt, call
-            # Neither operand models this operator (e.g. '%'-formatting on str).
-            raise UnsupportedException(node, self._binop_error(node, left_type, right_type))
+        call_stmt, call = self.get_func_or_method_call(receiver, func_name, args, arg_types,
+                                                       node, ctx)
+        return stmt + call_stmt, call
 
     @staticmethod
     def _binop_error(node: ast.BinOp, left_type: PythonType,
@@ -1492,6 +1481,14 @@ class ExpressionTranslator(CommonTranslator):
             return ([], self.viper.EqCmp(left, right, position, info))
         elif isinstance(op, ast.IsNot):
             return ([], self.viper.NeCmp(left, right, position, info))
+        if left_type.splits() or right_type.splits():
+            return self.split_operands(
+                [(pprint(node.left), left, left_type),
+                 (pprint(node.comparators[0]), right, right_type)],
+                lambda values, types: self._translate_comparison(
+                    op, values[0], types[0], values[1], types[1], node, ctx),
+                lambda *types: self._comparison_defined(op, *types),
+                node, ctx)
 
         # TODO is this really correct?
         if isinstance(left_type, TypeVar):
@@ -1514,37 +1511,45 @@ class ExpressionTranslator(CommonTranslator):
         elif isinstance(op, (ast.In, ast.NotIn)):
             return self._translate_contains(left, right, left_type, right_type,
                                             node, ctx)
-        if isinstance(op, ast.Eq):
-            compare_func = '__eq__'
-        elif isinstance(op, ast.NotEq):
-            compare_func = '__ne__'
-        elif isinstance(op, ast.Gt):
-            compare_func = '__gt__'
-        elif isinstance(op, ast.GtE):
-            compare_func = '__ge__'
-        elif isinstance(op, ast.Lt):
-            compare_func = '__lt__'
-        elif isinstance(op, ast.LtE):
-            compare_func = '__le__'
-        else:
-            raise UnsupportedException(op)
-        if left_type.get_function(compare_func):
-            comparison = self.get_function_call(left_type, compare_func,
-                                                [left, right],
-                                                [left_type, right_type],
-                                                node, ctx, position)
-        elif compare_func == '__ne__' and left_type.get_function('__eq__'):
-            # The default behavior if __ne__ is not explicitly defined
-            # is to invert the result of __eq__.
-            call = self.get_function_call(left_type, '__eq__',
-                                          [left, right],
-                                          [left_type, right_type],
-                                          node, ctx)
-            comparison = self.viper.Not(self.to_bool(call, ctx, node.left),
-                                        position, info)
-        else:
+        compare_func, negated = self._comparison_function(op, left_type)
+        if compare_func is None:
             raise InvalidProgramException(node, 'undefined.comparison')
+        comparison = self.get_function_call(left_type, compare_func, [left, right],
+                                            [left_type, right_type], node, ctx,
+                                            None if negated else position)
+        if negated:
+            comparison = self.viper.Not(self.to_bool(comparison, ctx, node.left),
+                                        position, info)
         return [], comparison
+
+    @staticmethod
+    def _comparison_function(op: ast.cmpop,
+                             left_type: PythonType) -> Tuple[Optional[str], bool]:
+        """
+        The function of ``left_type`` that a comparison ``op`` calls, and
+        whether its result is negated: without ``__ne__``, ``!=`` is the
+        negation of ``__eq__``.
+        """
+        name = COMPARISON_FUNCTIONS[type(op)]
+        if left_type.get_function(name):
+            return name, False
+        if name == '__ne__' and left_type.get_function('__eq__'):
+            return '__eq__', True
+        return None, False
+
+    def _comparison_defined(self, op: ast.cmpop, left_type: PythonType,
+                            right_type: PythonType) -> bool:
+        """
+        Whether ``_translate_comparison`` translates ``op`` on operands of
+        these types.
+        """
+        left_type, right_type = [type.bound if isinstance(type, TypeVar) else type
+                                 for type in (left_type, right_type)]
+        if isinstance(op, (ast.In, ast.NotIn)):
+            return bool(right_type.get_func_or_method('__contains__'))
+        if self._is_primitive_operation(op, left_type, right_type):
+            return True
+        return self._comparison_function(op, left_type)[0] is not None
 
     def _translate_contains(
             self, left: Expr, right: Expr, left_type: PythonType,

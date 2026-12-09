@@ -74,6 +74,16 @@ def overloaded_operator_tests() -> None:
   assert t3.a == -4
   assert t3.a == t2.a - 1
 
+def make(a: int) -> Test:
+  Ensures(Acc(Result().a) and Result().a == a)
+  return Test(a)
+
+def operand_call() -> None:
+  t = -make(3)
+  assert t.a == -3
+  #:: ExpectedOutput(assert.failed:assertion.false)
+  assert t.a == 3
+
 def failure1() -> None:
   a = +1
   #:: ExpectedOutput(assert.failed:assertion.false)

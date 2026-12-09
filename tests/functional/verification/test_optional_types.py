@@ -61,7 +61,7 @@ def field_access(o1: Optional[Cont1], b: bool) -> None:
     Requires(Implies(b, o1 is not None and Acc(o1.v)))
     if b:
         a = o1.v
-    #:: ExpectedOutput(assignment.failed:insufficient.permission)
+    #:: ExpectedOutput(expression.undefined:value.none)
     c = o1.v
 
 
@@ -79,12 +79,12 @@ def method_access(o1: Optional[Cont1], b: bool) -> None:
     Requires(Implies(b, o1 is not None))
     if b:
         o1.m()
-    #:: ExpectedOutput(call.precondition:assertion.false)
+    #:: ExpectedOutput(expression.undefined:value.none)
     o1.m()
 
 def complex_expression(o1: Optional[Cont1], b: bool) -> None:
     Requires(Implies(b, o1 is not None and Acc(o1.c2) and Acc(o1.c2.v)))
     if b:
         o1.c2.v = 12
-    #:: ExpectedOutput(assignment.failed:insufficient.permission)
+    #:: ExpectedOutput(expression.undefined:value.none)
     tmp = o1.c2.v

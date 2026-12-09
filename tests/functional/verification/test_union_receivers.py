@@ -1,7 +1,7 @@
 # Any copyright is dedicated to the Public Domain.
 # http://creativecommons.org/publicdomain/zero/1.0/
 
-from typing import Generic, List, NamedTuple, Optional, TypeVar, Union
+from typing import Generic, List, NamedTuple, Optional, Tuple, TypeVar, Union
 from nagini_contracts.adt import ADT
 from nagini_contracts.contracts import *
 
@@ -42,6 +42,14 @@ class A:
         Ensures(Result() == 1)
         return 1
 
+    @Pure
+    def __neg__(self) -> int:
+        return -1
+
+    def __invert__(self) -> int:
+        Ensures(Result() == 7)
+        return 7
+
     def later(self, u: Union['A', 'C']) -> int:
         Requires(Acc(u.x))
         Ensures(Acc(u.x) and Result() == u.x)
@@ -80,6 +88,14 @@ class C:
     def p(self) -> int:
         Ensures(Result() == 2)
         return 2
+
+    @Pure
+    def __neg__(self) -> int:
+        return -2
+
+    def __invert__(self) -> int:
+        Ensures(Result() == 8)
+        return 8
 
     @Pure
     def __bool__(self) -> bool:
@@ -141,6 +157,15 @@ def property_(u: Union[A, C]) -> None:
     assert u.p == 1
 
 
+def operators(u: Union[A, C]) -> int:
+    Requires(-u < 0)
+    Ensures(Result() == (-1 if isinstance(u, A) else -2))
+    #:: ExpectedOutput(postcondition.violated:assertion.false)
+    Ensures(Result() == -1)
+    assert ~u == (7 if isinstance(u, A) else 8)
+    return -u
+
+
 def popped(us: List[Union[A, C]]) -> None:
     Requires(list_pred(us) and len(us) == 2)
     r = us.pop().m(1)
@@ -167,12 +192,12 @@ def receiver_before_arguments(h: H, a: A) -> None:
 
 def optional_write(u: Optional[Union[A, C]]) -> None:
     Requires(Acc(u.x) if u is not None else True)
-    #:: ExpectedOutput(assignment.failed:insufficient.permission)
+    #:: ExpectedOutput(expression.undefined:value.none)
     u.x = 3
 
 
 def optional_call(u: Optional[Union[A, C]]) -> None:
-    #:: ExpectedOutput(call.precondition:assertion.false)
+    #:: ExpectedOutput(expression.undefined:value.none)
     u.m()
 
 
@@ -203,18 +228,6 @@ def named_like_a_class(u: Union[A, C]) -> int:
     #:: ExpectedOutput(postcondition.violated:assertion.false)
     Ensures(Result() == 1)
     return u.P()
-
-
-class E:
-    @Pure
-    def __eq__(self, other: object) -> bool:
-        return True
-
-
-def none_equality(e: Optional[E], f: E) -> None:
-    Requires(e is None)
-    #:: ExpectedOutput(application.precondition:assertion.false)
-    assert not e == f
 
 
 T = TypeVar('T')
@@ -336,3 +349,126 @@ def adt(s: Union[Circle, Square]) -> int:
     #:: ExpectedOutput(postcondition.violated:assertion.false)
     Ensures(Result() == 3)
     return s.size
+
+
+class K:
+    @Pure
+    def __add__(self, other: int) -> int:
+        return other + 1
+
+    @Pure
+    def __radd__(self, other: int) -> int:
+        return other + 10
+
+    def __iadd__(self, other: int) -> 'K':
+        Ensures(Result() is self)
+        return self
+
+    @Pure
+    def __lt__(self, other: int) -> bool:
+        return True
+
+    @Pure
+    def __getitem__(self, index: int) -> int:
+        return 1
+
+    @Pure
+    def __len__(self) -> int:
+        return 1
+
+
+class L:
+    @Pure
+    def __add__(self, other: int) -> int:
+        return other + 2
+
+    @Pure
+    def __radd__(self, other: int) -> int:
+        return other + 20
+
+    @Pure
+    def __lt__(self, other: int) -> bool:
+        return False
+
+    @Pure
+    def __ne__(self, other: object) -> bool:
+        return True
+
+    @Pure
+    def __getitem__(self, index: int) -> int:
+        return 2
+
+    @Pure
+    def __len__(self) -> int:
+        return 2
+
+
+def binary_operators(u: Union[K, L]) -> None:
+    assert u + 1 == (2 if isinstance(u, K) else 3)
+    assert 1 + u == (11 if isinstance(u, K) else 21)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert u + 1 == 2
+
+
+def augmented(u: Union[K, L]) -> None:
+    n = 1
+    n += u
+    assert n == (11 if isinstance(u, K) else 21)
+    v: Union[K, L, int] = u
+    v += 1
+    assert v is u if isinstance(u, K) else v == 3
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert v is u
+
+
+def comparisons(u: Union[K, L]) -> None:
+    assert (u < 1) == isinstance(u, K)
+    # L's __ne__, and for K the negation of __eq__
+    assert (u != u) == isinstance(u, L)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert not u != u
+
+
+def subscripts(u: Union[K, L]) -> None:
+    assert u[0] == len(u)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert u[0] == 1
+
+
+def optional_operand(o: Optional[K], p: Optional[Union[K, L]]) -> None:
+    Requires(p is None)
+    assert o is None or o + 1 == 2
+    #:: ExpectedOutput(expression.undefined:value.none)
+    assert p + 1 > 0
+
+
+def tuple_element(t: Tuple[A, C], i: int) -> int:
+    Requires(0 <= i and i < 2)
+    Ensures(Result() == i + 1)
+    #:: ExpectedOutput(postcondition.violated:assertion.false)
+    Ensures(Result() == 1)
+    return t[i].P()
+
+
+class PBase:
+    def __init__(self) -> None:
+        self.f = 0
+        Fold(self.inv())
+        Ensures(self.inv())
+
+    @Predicate
+    def inv(self) -> bool:
+        return Acc(self.f)
+
+
+class PA(PBase):
+    pass
+
+
+class PB(PBase):
+    pass
+
+
+def predicate_family(u: Union[PA, PB]) -> None:
+    Requires(Acc(u.inv(), 1/2))
+    Ensures(Acc(u.inv(), 1/2))

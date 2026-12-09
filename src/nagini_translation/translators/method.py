@@ -43,6 +43,7 @@ from nagini_translation.lib.util import (
     get_exit_frames,
     InvalidProgramException,
     isEllipsis,
+    UnsupportedException,
 )
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
@@ -493,7 +494,14 @@ class MethodTranslator(CommonTranslator):
                     cls = cls.cls
         # Now method type variables.
         for name, var in method.type_vars.items():
-            if callable(var.type_expr):
+            if method.name == 'Eval' and name == 'V':
+                # Eval uses type parameters in ways we don't usually support;
+                # while translating it, we're treating the type parameter V as
+                # type object.
+                object_type = ctx.module.global_module.classes[OBJECT_TYPE]
+                literal = self.type_factory.translate_type_literal(
+                    object_type, self.no_position(ctx), ctx)
+            elif callable(var.type_expr):
                 # var.type_expr is currently the function that will create the
                 # type expression when given the parameter that defines the
                 # type variable (identified by var.target_node).
@@ -503,17 +511,13 @@ class MethodTranslator(CommonTranslator):
                 typeof = self.type_factory.typeof(ref, ctx)
                 literal = var.type_expr(self.type_factory, typeof, ctx)
                 var.type_expr = literal
+            elif var.type_expr is None:
+                raise UnsupportedException(
+                    var.target_node,
+                    "type variable {} that no parameter's type determines".format(name))
             else:
                 literal = var.type_expr
             ctx.bound_type_vars[(var.name,)] = literal
-        if method.name == 'Eval':
-            # Eval uses type parameters in ways we don't usually support;
-            # while translating it, we're treating the type parameter V as type
-            # object.
-            object_type = ctx.module.global_module.classes[OBJECT_TYPE]
-            literal = self.type_factory.translate_type_literal(object_type,
-                                                               self.no_position(ctx), ctx)
-            ctx.bound_type_vars[('V',)] = literal
 
     def _check_self_type(self, method: PythonMethod, ctx: Context) -> Stmt:
         """
@@ -733,8 +737,8 @@ class MethodTranslator(CommonTranslator):
             # With-block
             final_end_node = block.node
             loc = ' after with'
-            ctx_type = self.get_type(block.with_item.context_expr, ctx)
             ctx_var = block.with_var
+            ctx_type = ctx_var.type
             exit_type = ctx_type.get_method('__exit__').type
             # An __exit__ that returns None swallows no exception.
             exit_res = (None if exit_type is None else
