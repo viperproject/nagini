@@ -60,9 +60,10 @@ from nagini_translation.lib.util import (
     isNum,
     isStr,
     member_access,
+    span,
     UnsupportedException,
 )
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple, Union
 
 
 def lookup_scopes(ctx: 'Context') -> Tuple[List[ContainerInterface], PythonNode]:
@@ -158,9 +159,9 @@ def get_target(node: ast.AST,
                                                  'type {}'.format(type_text(lhs)))
         if isinstance(lhs, PythonClass) and lhs.name == TYPE_TYPE:
             lhs = get_target(node.value, containers, container)
-        if isinstance(lhs, GenericType):
+        if isinstance(lhs, (GenericType, TypeVar)):
             # Use the class, since we want to look for members.
-            lhs = lhs.cls
+            lhs = lhs.python_class
         # Now collect all containers we have to look through
         containers = []
         if isinstance(lhs, PythonModule):
@@ -209,9 +210,7 @@ def get_target(node: ast.AST,
                                 for arg in node.slice.elts]
                 else:
                     args = [get_target(node.slice, containers, container, True)]
-                res = GenericType(type_class, args)
-                res.exact_length = fixed_size
-                return res
+                return GenericType(type_class, args, fixed_size)
             if node.value.id == 'Optional':
                 option = get_target(node.slice, containers, container, True)
                 if option is None:
@@ -287,37 +286,11 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
     if target:
         if isinstance(target, PythonVarBase):
             return target.get_specific_type(node)
-        if isinstance(target, PythonMethod):
-            if target.type is None:
-                return None
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                rec_target = get_target(node.func.value, containers, container)
-                if not isinstance(rec_target, PythonModule) and target.generic_type != -1:
-                    rectype = get_type(node.func.value, containers, container)
-                    if target.generic_type == -2:
-                        return rectype
-                    return rectype.type_args[target.generic_type]
-                if target.type.contains_type_var():
-                    if not isinstance(rec_target, PythonModule):
-                        rectype = get_type(node.func.value, containers, container)
-                        type_subs = rectype.get_bound_type_vars()
-                        subst = target.type.substitute(type_subs)
-                        return subst
-            if isinstance(node, ast.Attribute) and target.type.contains_type_var():
-                rec_type = _do_get_type(node.value, containers, container)
-                type_subs = rec_type.get_bound_type_vars()
-                subst = target.type.substitute(type_subs)
-                return subst
-            return target.type
-        if isinstance(target, PythonField):
-            result = target.type
-            if result.contains_type_var():
-                assert isinstance(node, ast.Attribute)
-                rec_type = _do_get_type(node.value, containers, container)
-                type_subs = rec_type.get_bound_type_vars()
-                subst = result.substitute(type_subs)
-                return subst
-            return result
+        if isinstance(target, (PythonMethod, PythonField)):
+            receiver = _receiver_type(node, containers, container)
+            if isinstance(node, ast.Call):
+                return call_type(target, node, receiver, module)
+            return member_type(target, receiver, node)
         if isinstance(target, PythonIOOperation):
             return module.global_module.classes[BOOL_TYPE]
 
@@ -382,9 +355,8 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
         if len(args) > 9 and len({a.name for a in args}) == 1:
             # Beyond the fixed arities a homogeneous literal is translated as a
             # variadic tuple (ExpressionTranslator.create_tuple).
-            res = GenericType(module.global_module.classes[TUPLE_TYPE], [args[0]])
-            res.exact_length = False
-            return res
+            return GenericType(module.global_module.classes[TUPLE_TYPE], [args[0]],
+                               exact_length=False)
         if typ is not None:
             return typ
         return GenericType(module.global_module.classes[TUPLE_TYPE],
@@ -459,13 +431,10 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
 
 def _recorded_type(node: ast.AST, module: PythonModule) -> Optional[PythonType]:
     """
-    The type mypy inferred for the collection literal or constructor call
-    ``node``, as recorded by the analyzer; None for a node it did not see
-    (one without a position, or typed with Any).
+    The type mypy inferred for ``node``, as the analyzer recorded it
+    (PythonModule.expr_types); None for a node it did not record.
     """
-    if not hasattr(node, 'lineno'):
-        return None
-    return module.literal_types.get((node.lineno, node.col_offset))
+    return module.expr_types.get(span(node))
 
 
 def _get_collection_literal_type(node: ast.AST, arg_fields: List[str],
@@ -509,20 +478,9 @@ def _get_call_type(node: ast.Call, module: PythonModule,
         arg_type = get_type(node.args[0], containers, container)
         return GenericType(call_target, [arg_type])
     if isinstance(call_target, PythonMethod):
-        if isinstance(node.func, ast.Attribute):
-            rec_target = get_target(node.func.value, containers, container)
-            if not isinstance(rec_target, PythonModule):
-                rectype = get_type(node.func.value, containers, container)
-                if call_target.generic_type != -1:
-                    if call_target.generic_type == -2:
-                        return rectype
-                    return rectype.type_args[call_target.generic_type]
-                if isinstance(call_target.type, TypeVar):
-                    while rectype.python_class is not call_target.cls:
-                        rectype = rectype.superclass
-                    name_list = list(rectype.python_class.type_vars.keys())
-                    index = name_list.index(call_target.type.name)
-                    return rectype.type_args[index]
+        receiver = _receiver_type(node, containers, container)
+        if receiver is not None:
+            return call_type(call_target, node, receiver, module)
     if (isinstance(call_target, PythonClass) and
             call_target.type_vars):
         # This is a call to a constructor of a generic class; it's not
@@ -644,7 +602,7 @@ def _get_call_type(node: ast.Call, module: PythonModule,
             return module.classes[node.func.id]
         elif module.get_func_or_method(node.func.id) is not None:
             target = module.get_func_or_method(node.func.id)
-            return target.type
+            return call_type(target, node, None, module)
     elif isinstance(node.func, ast.Attribute):
         rectype = get_type(node.func.value, containers, container)
         if isinstance(rectype, PythonType):
@@ -652,10 +610,7 @@ def _get_call_type(node: ast.Call, module: PythonModule,
             if target is None:
                 raise UnsupportedException(
                     node, "Unsupported builtin function '{}'.".format(node.func.attr))
-            if target.generic_type != -1:
-                return rectype.type_args[target.generic_type]
-            else:
-                return target.type
+            return call_type(target, node, rectype, module)
     else:
         raise UnsupportedException(node)
 
@@ -706,24 +661,71 @@ def _binary_operator_type(node: ast.BinOp, left_type: PythonType,
     if selected is None:
         raise UnsupportedException(node, 'Unsupported operator')
     func, reflected = selected
-    receiver = right_type if reflected else left_type
-    # Parameterize the result from the receiver, like the result of a method call
-    # (_do_get_type): generic_type -2 means the receiver's type, >= 0 one of its type
-    # args.
-    if func.generic_type == -2:
-        return receiver
-    if func.generic_type >= 0:
-        return receiver.type_args[func.generic_type]
-    if func.type is not None and func.type.contains_type_var():
-        return func.type.substitute(receiver.get_bound_type_vars())
-    return func.type
+    return member_type(func, right_type if reflected else left_type, node)
 
 
 def _unary_operator_type(node: ast.UnaryOp, operand_type: PythonType) -> PythonType:
     func = operand_type.get_func_or_method(UNARY_OPERATOR_FUNCTIONS[type(node.op)])
     if func is None:
         raise UnsupportedException(node, 'Unsupported operator')
-    return func.type
+    return member_type(func, operand_type, node)
+
+
+def _receiver_type(node: ast.AST, containers: List[ContainerInterface],
+                   container: PythonNode) -> Optional[PythonType]:
+    """
+    The type of the receiver of the member access or call ``node``; None if it
+    has none, or a module.
+    """
+    member = node.func if isinstance(node, ast.Call) else node
+    if (not isinstance(member, ast.Attribute) or
+            isinstance(get_target(member.value, containers, container), PythonModule)):
+        return None
+    return get_type(member.value, containers, container)
+
+
+def member_type(member: Union[PythonMethod, PythonField], receiver: Optional[PythonType],
+                node: ast.AST) -> Optional[PythonType]:
+    """
+    The type of ``member``, a field or the result of a method, on a receiver of
+    type ``receiver`` (None for none): its declared type with the receiver's
+    type arguments for the type variables of its class, and for those of a
+    method's own their bounds.
+    """
+    generic_type = member.generic_type if isinstance(member, PythonMethod) else -1
+    type_args = receiver.get_bound_type_vars() if receiver is not None else {}
+    if generic_type == -2:
+        # A built-in method's new value of the receiver's type, its bound's for a
+        # type variable.
+        return receiver.bound if isinstance(receiver, TypeVar) else receiver
+    if generic_type >= 0:
+        # A built-in method's result of one of its class's type arguments.
+        type_var = list(member.cls.type_vars.values())[generic_type]
+        if type_var not in type_args:
+            raise UnsupportedException(
+                node, 'Unsupported reference to generic type without type arguments.')
+        return type_args[type_var]
+    if member.type is None or not member.type.contains_type_var():
+        return member.type
+    result = member.type
+    if isinstance(member, PythonMethod):
+        # A bound may name the class's type variables, as Self's does.
+        result = result.substitute({var: var.bound for var in member.type_vars.values()})
+    return result.substitute(type_args)
+
+
+def call_type(target: Union[PythonMethod, PythonField], node: ast.AST,
+              receiver: Optional[PythonType], module: PythonModule) -> Optional[PythonType]:
+    """
+    The type of ``node``, a call of ``target`` on a receiver of type
+    ``receiver`` (None for none): the one mypy inferred, if recorded, as it is
+    for a call of a function with type variables of its own; else its
+    ``member_type``.
+    """
+    recorded = _recorded_type(node, module)
+    if recorded is not None:
+        return recorded
+    return member_type(target, receiver, node)
 
 
 def get_subscript_type(node: ast.Subscript, module: PythonModule,
@@ -770,6 +772,8 @@ def _get_subscript_type(value_type: PythonType, module: PythonModule,
 
 def _element_type(value_type: PythonType, module: PythonModule,
                   node: ast.AST) -> PythonType:
+    if isinstance(value_type, TypeVar):
+        return _element_type(value_type.bound, module, node)
     if value_type.name == TUPLE_TYPE:
         args = value_type.type_args
         if isinstance(node, ast.Subscript):
@@ -810,8 +814,8 @@ def _element_type(value_type: PythonType, module: PythonModule,
         return value_type.type_args[0]
     elif value_type.name == PMSET_TYPE:
         return value_type.type_args[0]
-    elif value_type.python_class.get_func_or_method('__getitem__'):
-        return value_type.python_class.get_func_or_method('__getitem__').type
+    elif value_type.get_func_or_method('__getitem__'):
+        return member_type(value_type.get_func_or_method('__getitem__'), value_type, node)
     else:
         raise UnsupportedException(node)
 
@@ -820,6 +824,8 @@ def _get_iteration_type(value_type: PythonType, module: PythonModule,
                         node: ast.AST) -> PythonType:
     """The type of an element iteration over a value of type ``value_type`` gives."""
     def iteration_type(value_type: PythonType) -> PythonType:
+        if isinstance(value_type, TypeVar):
+            return iteration_type(value_type.bound)
         if value_type.name in (DICT_TYPE, 'defaultdict', 'ExpiringDict'):
             # FIXME: This is very unfortunate, but right now we cannot handle this
             # generically, so we have to hard code these two cases for the moment.
@@ -855,13 +861,14 @@ def pairwise_supertype(t1: PythonType, t2: PythonType) -> Optional[PythonType]:
     if (isinstance(t1, GenericType) and isinstance(t2, GenericType) and
             t1.python_class is t2.python_class and
             t1.python_class.name in COVARIANT_TYPES and
-            len(t1.type_args) == len(t2.type_args)):
+            len(t1.type_args) == len(t2.type_args) and
+            t1.exact_length == t2.exact_length):
         # For a covariant constructor the supertype can be formed argument-wise,
         # e.g. the common supertype of Type[bool] and Type[str] is Type[object].
         args = [pairwise_supertype(a1, a2)
                 for a1, a2 in zip(t1.type_args, t2.type_args)]
         if all(arg is not None for arg in args):
-            return GenericType(t1.python_class, args)
+            return GenericType(t1.python_class, args, t1.exact_length)
     if (not t1.superclass and not t2.superclass):
         return None
     if not t1.superclass:

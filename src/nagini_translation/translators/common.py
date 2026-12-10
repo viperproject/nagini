@@ -49,7 +49,6 @@ from nagini_translation.lib.program_nodes import (
     PythonType,
     PythonVar,
     type_text,
-    TypeVar,
     UnionType,
     Exit,
     PythonTryBlock,
@@ -1028,9 +1027,6 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                 node, ctx, position)
             return result
         else:
-            if isinstance(receiver, TypeVar):
-                # Its methods are its bound's.
-                receiver = receiver.bound
             if func_name == '__eq__':
                 func_cls = receiver.get_function(func_name).cls
                 if func_cls.name == OBJECT_TYPE:
@@ -1102,9 +1098,6 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                 node, ctx)
             return stmts
         else:
-            if isinstance(receiver, TypeVar):
-                # Its methods are its bound's.
-                receiver = receiver.bound
             return self._get_method_call(receiver, func_name, args, arg_types,
                                          targets, node, ctx)
 

@@ -172,9 +172,9 @@ class PythonModule(PythonScope, ContainerInterface, PythonStatementContainer):
         self.defined_var = None
         self.names_var = None
         self.ghost_names = types.ghost_names[type_prefix] if type_prefix in types.ghost_names else set()
-        # (line, column) -> the type mypy inferred for the collection literal or
-        # constructor call there, recorded by the analyzer.
-        self.literal_types = {}
+        # The span (util.span) of a collection literal or of a call that mypy
+        # infers the type of -> that type, recorded by the analyzer.
+        self.expr_types = {}
         if global_module and type_prefix != '__main__':
             self.add_builtin_vars()
 
@@ -394,6 +394,44 @@ class PythonType(metaclass=ABCMeta):
         """The types a value of this type may have, ``none_type`` for None."""
         return [self]
 
+    # The members of a value of this type are those of its class.
+
+    def add_field(self, name: str, node: ast.AST,
+                  type: 'PythonType') -> 'PythonField':
+        return self.python_class.add_field(name, node, type)
+
+    def get_field(self, name: str) -> Optional['PythonField']:
+        return self.python_class.get_field(name)
+
+    def get_method(self, name: str) -> Optional['PythonMethod']:
+        return self.python_class.get_method(name)
+
+    def has_function(self, name: str) -> bool:
+        return self.python_class.has_function(name)
+
+    def get_function(self, name: str) -> Optional['PythonMethod']:
+        return self.python_class.get_function(name)
+
+    def get_func_or_method(self, name: str) -> Optional['PythonMethod']:
+        return self.python_class.get_func_or_method(name)
+
+    def get_compatible_func_or_method(self, name: str, param_types: List['PythonType']) -> Optional['PythonMethod']:
+        return self.python_class.get_compatible_func_or_method(name, param_types)
+
+    @property
+    def all_methods(self) -> Set[str]:
+        return self.python_class.all_methods
+
+    @property
+    def all_static_fields(self) -> Set[str]:
+        return self.python_class.all_static_fields
+
+    def get_predicate(self, name: str) -> Optional['PythonMethod']:
+        return self.python_class.get_predicate(name)
+
+    def get_contents(self, only_top: bool) -> Dict:
+        return self.python_class.get_contents(only_top)
+
 
 class SilverType(PythonType):
     """
@@ -407,7 +445,7 @@ class SilverType(PythonType):
 
 class TypeVar(PythonType, ContainerInterface):
     """
-    Represents a type variable.
+    Represents a type variable. A value of it has the members of its bound.
     """
 
     def __init__(self, name: str, bound: PythonType,
@@ -427,12 +465,21 @@ class TypeVar(PythonType, ContainerInterface):
         self.type_expr = None
         self.module = module
 
-    def get_contents(self, only_top: bool) -> Dict:
-        return self.bound.get_contents(only_top)
-
     @property
     def python_class(self) -> 'PythonClass':
+        return self.bound.python_class
+
+    @property
+    def superclass(self) -> PythonType:
         return self.bound
+
+    def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
+        return self.bound.get_bound_type_vars()
+
+    def issubtype(self, other: PythonType) -> bool:
+        if isinstance(other, UnionType):
+            return subtype_of_union(self, other)
+        return other is self or self.bound.issubtype(other)
 
     def contains_type_var(self) -> bool:
         return True
@@ -867,10 +914,12 @@ class GenericType(PythonType):
     Represents a specific instantiation of a generic type, e.g. list[int].
     Provides access to the type arguments (in this case int) and otherwise
     behaves like the underlying PythonClass (in this case list).
+    A tuple type without ``exact_length`` is one of any length whose items
+    have its single type argument (Tuple[int, ...]).
     """
 
-    def __init__(self, cls: PythonClass,
-                 args: List[PythonType]) -> None:
+    def __init__(self, cls: PythonClass, args: List[PythonType],
+                 exact_length: bool = True) -> None:
         if not isinstance(cls, PythonClass):
             # Callers occasionally pass an already-instantiated GenericType
             # (e.g. when re-instantiating with fresh args); every use of
@@ -880,7 +929,7 @@ class GenericType(PythonType):
         self.module = cls.module
         self.cls = cls
         self.type_args = args
-        self.exact_length = True
+        self.exact_length = exact_length
 
     def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
         res = {k: v for (k, v) in zip(self.cls.type_vars.values(), self.type_args)}
@@ -888,7 +937,8 @@ class GenericType(PythonType):
         return res
 
     def substitute(self, types: Dict['TypeVar', 'PythonType']):
-        return GenericType(self.cls, [a.substitute(types) for a in self.type_args])
+        return GenericType(self.cls, [a.substitute(types) for a in self.type_args],
+                           self.exact_length)
 
     def contains_type_var(self) -> bool:
         return any([a.contains_type_var() for a in self.type_args if a])
@@ -900,10 +950,6 @@ class GenericType(PythonType):
     @property
     def sil_name(self) -> str:
         return self.python_class.sil_name
-
-    def add_field(self, name: str, node: ast.AST,
-                  type: 'PythonType') -> 'PythonField':
-        return self.cls.add_field(name, node, type)
 
     @property
     def superclass(self) -> PythonClass:
@@ -917,66 +963,17 @@ class GenericType(PythonType):
                     args.append(self.type_args[arg.index])
                 else:
                     args.append(arg)
-            result = GenericType(result.cls, args)
+            result = GenericType(result.cls, args, result.exact_length)
         return result
-
-    def get_field(self, name: str) -> Optional['PythonField']:
-        """
-        Returns the field with the given name in this class or a superclass.
-        """
-        return self.python_class.get_field(name)
-
-    def get_method(self, name: str) -> Optional['PythonMethod']:
-        """
-        Returns the method with the given name in this class or a superclass.
-        """
-        return self.python_class.get_method(name)
-
-    def has_function(self, name: str) -> bool:
-        return self.cls.has_function(name)
-
-    def get_function(self, name: str) -> Optional['PythonMethod']:
-        """
-        Returns the function with the given name in this class or a superclass.
-        """
-        return self.python_class.get_function(name)
-
-    def get_func_or_method(self, name: str) -> Optional['PythonMethod']:
-        """
-        Returns the function or method with the given name in this class or a
-        superclass.
-        """
-        return self.python_class.get_func_or_method(name)
-    
-    def get_compatible_func_or_method(self, name: str, param_types: List[PythonType]) -> Optional['PythonMethod']:
-        return self.python_class.get_compatible_func_or_method(name, param_types)
-
-    @property
-    def all_methods(self) -> Set[str]:
-        return self.python_class.all_methods
-
-    @property
-    def all_static_fields(self) -> Set[str]:
-        return self.python_class.all_static_fields
-
-    def get_predicate(self, name: str) -> Optional['PythonMethod']:
-        """
-        Returns the predicate with the given name in this class or a superclass.
-        """
-        return self.python_class.get_predicate(name)
 
     def issubtype(self, other: PythonType) -> bool:
         if isinstance(other, UnionType):
             return subtype_of_union(self, other)
         if isinstance(other, GenericType):
-            if self.python_class.issubtype(other.cls):
-                if self.type_args == other.type_args:
-                    return True
-            return False
+            return (self.python_class.issubtype(other.cls) and
+                    self.type_args == other.type_args and
+                    (self.exact_length or not other.exact_length))
         return self.python_class.issubtype(other)
-
-    def get_contents(self, only_top: bool) -> Dict:
-        return self.python_class.get_contents(only_top)
 
     def __hash__(self) -> int:
         return hash(self.python_class)
@@ -984,7 +981,8 @@ class GenericType(PythonType):
     def __eq__(self, other) -> bool:
         if not isinstance(other, GenericType):
             return False
-        if self.cls != other.cls or len(self.type_args) != len(other.type_args):
+        if (self.cls != other.cls or len(self.type_args) != len(other.type_args) or
+                self.exact_length != other.exact_length):
             return False
         for my_arg, other_arg in zip(self.type_args, other.type_args):
             if my_arg != other_arg:

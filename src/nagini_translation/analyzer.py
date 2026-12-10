@@ -64,6 +64,7 @@ from nagini_translation.lib.program_nodes import (
 from nagini_translation.lib.resolver import (
     _get_subscript_type,
     get_target as do_get_target,
+    member_type,
 )
 from nagini_translation.lib.typedefs import Expr
 from nagini_translation.lib.typeinfo import TypeInfo
@@ -78,6 +79,7 @@ from nagini_translation.lib.util import (
     is_type_checking_block,
     isStr,
     set_positions,
+    span,
     TYPE_CHECKING_USE,
     typed_statements,
     unmodeled_builtin_exception,
@@ -545,20 +547,26 @@ class Analyzer(ast.NodeVisitor):
         visitor(child_node)
 
     def attach(self, node: ast.AST, parent: ast.AST) -> None:
-        """
-        Links the node to its parent and, for a collection literal or a
-        constructor call, records the type mypy inferred for it in the module's
-        literal_types; the resolver takes it from there.
-        """
+        """Links the node to its parent and records its expr_type."""
         node._parent = parent
-        if (isinstance(node, (ast.List, ast.Set, ast.Dict, ast.Tuple, ast.Call))
-                and hasattr(node, 'lineno')):
-            # Nodes the analyzer synthesizes (dataclass methods) have no
-            # position, and mypy never saw them.
-            position = (node.lineno, node.col_offset)
-            mypy_type = self.types.get_expr_type(self.module.type_prefix, *position)
+        self.expr_type(node)
+
+    def expr_type(self, node: ast.AST) -> Optional[PythonType]:
+        """
+        The type mypy inferred for ``node`` if it recorded one
+        (TypeVisitor.record_expr_type), as the module's expr_types record it
+        for the resolver.
+        """
+        if not isinstance(node, (ast.List, ast.Set, ast.Dict, ast.Tuple, ast.Call)):
+            return None
+        # Nodes the analyzer synthesizes (dataclass methods) have no position,
+        # and mypy never saw them.
+        position = span(node)
+        if position is not None and position not in self.module.expr_types:
+            mypy_type = self.types.get_expr_type(self.module.type_prefix, position)
             if mypy_type is not None:
-                self.module.literal_types[position] = self.convert_type(mypy_type, node)
+                self.module.expr_types[position] = self.convert_type(mypy_type, node)
+        return self.module.expr_types.get(position)
 
     def visit_but_ignore(self, node: ast.AST, parent: ast.AST) -> None:
         self.attach(node, parent)
@@ -795,7 +803,7 @@ class Analyzer(ast.NodeVisitor):
                 for arg_name in arg_names:
                     assert arg_name in self.module.type_vars
                     var_info = self.module.type_vars[arg_name]
-                    bound = self.convert_type(var_info[0], base)
+                    bound = self._type_var_bound(arg_name, var_info[0], base)
                     var = TypeVar(arg_name, bound, self.module,
                                   target_type=cls, index=current_index)
                     cls.type_vars[arg_name] = var
@@ -1262,7 +1270,6 @@ class Analyzer(ast.NodeVisitor):
             arg = node.vararg
             annotated_type = self.typeof(arg)
             assert annotated_type.name == TUPLE_TYPE
-            annotated_type.exact_length = False
             var_arg = self.node_factory.create_python_var(arg.arg, arg,
                                                           annotated_type)
             var_arg.is_ghost = self.defines_ghost(arg)
@@ -1794,7 +1801,7 @@ class Analyzer(ast.NodeVisitor):
                         # Its fields are those its NamedTuple declares.
                         continue
                     field = type.python_class.add_field(
-                        node.attr, node, self._member_type(type, node, receiver))
+                        node.attr, node, self._recorded_member_type(type, node, receiver))
                     if isinstance(field, PythonField):
                         self.track_access(node, field)
 
@@ -1830,9 +1837,8 @@ class Analyzer(ast.NodeVisitor):
                 alias = TYPE_ALIASES.get(mypy_type.type.fullname)
                 if alias is not None:
                     args = [self._alias_type_arg(arg, args) for arg in alias[1]]
-                result = GenericType(result, args)
-                if result.name == TUPLE_TYPE:
-                    result.exact_length = False
+                # mypy's tuple instance is a tuple of any length.
+                result = GenericType(result, args, exact_length=result.name != TUPLE_TYPE)
         elif self.types.is_normal_type(mypy_type):
             return self._convert_normal_type(mypy_type)
         elif self.types.is_tuple_type(mypy_type):
@@ -1998,10 +2004,18 @@ class Analyzer(ast.NodeVisitor):
                       'supported)'.format(name))
         if name in self.current_function.type_vars:
             return self.current_function.type_vars[name]
-        bound_type = self.convert_type(bound, node)
+        bound_type = self._type_var_bound(name, bound, node)
         type_var = TypeVar(name, bound_type, self.module, target_node=node)
         self.current_function.type_vars[name] = type_var
         return type_var
+
+    def _type_var_bound(self, name: str, mypy_bound, node: ast.AST) -> PythonType:
+        """The bound of the type variable ``name``, mypy's ``mypy_bound``."""
+        bound = self.convert_type(mypy_bound, node)
+        if bound.splits():
+            raise UnsupportedException(
+                node, 'type variable {} whose bound is a union'.format(name))
+        return bound
 
     def _convert_type_type(self, mypy_type, node) -> PythonType:
         type_class = self.module.global_module.classes['type']
@@ -2089,14 +2103,19 @@ class Analyzer(ast.NodeVisitor):
                 return self.find_or_create_target_class(node.args[0])
             elif node.func.id == 'super':
                 return self.current_class.superclass
+            elif self.expr_type(node) is not None:
+                return self.expr_type(node)
             else:
                 f = self.module.get_func_or_method(node.func.id)
                 if f is not None:
-                    return f.type
+                    return member_type(f, None, node)
                 cls = self.get_target(node.func, self.module)
                 if isinstance(cls, PythonType):
                     return cls
                 raise UnsupportedException(node)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and self.expr_type(node) is not None):
+            return self.expr_type(node)
         elif isinstance(node, ast.Call) and isinstance(node.func,
                                                        ast.Attribute):
             receiver = self.typeof(node.func.value)
@@ -2104,7 +2123,7 @@ class Analyzer(ast.NodeVisitor):
             for case in receiver.case_types():
                 method = case.get_func_or_method(node.func.attr)
                 # A method not analyzed yet has mypy's type.
-                types.append(method.type if method else
+                types.append(member_type(method, case, node) if method else
                              self._member_type(case, node.func, receiver, True))
             return union_of(types)
         elif isinstance(node, ast.Call) and isinstance(node.func,
@@ -2131,30 +2150,42 @@ class Analyzer(ast.NodeVisitor):
     def _member_type(self, case: PythonType, node: ast.Attribute,
                      receiver: PythonType, called: bool = False) -> PythonType:
         """
+        The ``_recorded_member_type`` with the type arguments ``case`` gives
+        the class it is recorded for.
+        """
+        result = self._recorded_member_type(case, node, receiver, called)
+        if result is None or not result.contains_type_var():
+            return result
+        return result.substitute(case.get_bound_type_vars())
+
+    def _recorded_member_type(self, case: PythonType, node: ast.Attribute,
+                              receiver: PythonType, called: bool = False) -> PythonType:
+        """
         The type of the member ``node.attr`` of ``case``, one of the
         ``case_types`` of ``receiver``, or with ``called`` that of a call
-        of it.
+        of it, as the type collector records it for the closest of the
+        classes of ``case`` it has a record for (PythonModule.get_type), over
+        that class's type variables, with their bounds for the member's own.
         """
         if case.python_class.is_adt and case.python_class.get_field(node.attr):
             return case.python_class.get_field(node.attr).type
-        contexts = [case.python_class.full_name]
-        rec_super = case.superclass
-        while rec_super is not None:
-            contexts.append(rec_super.python_class.full_name)
-            rec_super = rec_super.superclass
-        bound_type_vars = None
-        if isinstance(case, GenericType):
-            bound_type_vars = dict(zip(case.cls.type_vars.keys(), case.type_args))
-        for context in contexts:
-            type, _ = case.module.get_type(context, node.attr)
+        cls = case.python_class
+        while cls is not None:
+            type, _ = cls.module.get_type(cls.full_name, node.attr)
             if type:
                 break
+            cls = cls.superclass and cls.superclass.python_class
         if called and self.types.is_callable_type(type):
             # A method used before its definition is recorded as a function.
             type = type.ret_type
         if type is None and isinstance(receiver, UnionType) and receiver.splits():
             raise missing_member(node.attr, case.python_class, node)
-        return self.convert_type(type, node, bound_type_vars)
+        class_vars = cls.type_vars if cls else {}
+        type_vars = dict(class_vars)
+        for var in self.types.mentioned_type_vars(type) if type else []:
+            if var.name not in class_vars:
+                type_vars[var.name] = self.convert_type(var.upper_bound, node, class_vars)
+        return self.convert_type(type, node, type_vars)
 
     def _get_basic_name(self, node: Union[ast.Name, ast.Attribute]) -> str:
         """

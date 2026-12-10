@@ -15,6 +15,7 @@ from mypy.build import BuildSource
 from mypy.checkexpr import has_any_type
 from mypy.plugin import Plugin
 from mypy.type_visitor import TypeQuery
+from mypy.typeops import get_type_vars
 from mypy.typevars import fill_typevars_with_any
 from nagini_translation.lib import config, phases
 from nagini_translation.lib.constants import IGNORED_IMPORTS, LITERALS, NATIVE_MODULES
@@ -24,7 +25,7 @@ from nagini_translation.lib.util import (
     char_columns,
     construct_lambda_prefix,
 )
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 
 logger = logging.getLogger('nagini_translation.lib.typeinfo')
@@ -133,8 +134,11 @@ def type_error(message: str, main_file: str = '__main__') -> Optional[LocatedTyp
 
 
 class TypeVisitor(TraverserVisitor):
-    def __init__(self, type_map, path, ignored_lines, real_path, source=''):
+    def __init__(self, type_map, path, ignored_lines, real_path, source='',
+                 translated=frozenset()):
+        """``translated`` are the names of the modules Nagini translates."""
         self.char_column = char_columns(source)
+        self.translated = translated
         self.prefix = []
         self.all_types = {}
         self.alt_types = {}
@@ -346,8 +350,9 @@ class TypeVisitor(TraverserVisitor):
                 msg = self.path + ':' + str(node.line) + ': error: MarkGhost may only define ghost names once.'
                 raise TypeException([msg])
             curr_set.add(ghost_type.name)
-        if (isinstance(node.callee, mypy.nodes.RefExpr) and
-                isinstance(node.callee.node, mypy.nodes.TypeInfo)):
+        if ((isinstance(node.callee, mypy.nodes.RefExpr) and
+                isinstance(node.callee.node, mypy.nodes.TypeInfo)) or
+                self.calls_generic(node.callee)):
             self.record_expr_type(node)
         for a in node.args:
             self.visit(a)
@@ -369,17 +374,69 @@ class TypeVisitor(TraverserVisitor):
         self.record_expr_type(node)
         super().visit_tuple_expr(node)
 
+    def calls_generic(self, callee: mypy.nodes.Expression) -> bool:
+        """
+        Whether ``callee`` is a function or method of a translated module with
+        type variables of its own, ``Self`` among them.
+        """
+        if isinstance(callee, mypy.nodes.RefExpr) and callee.node is not None:
+            definitions = [callee.node]
+        elif isinstance(callee, mypy.nodes.MemberExpr):
+            definitions = [info.get_method(callee.name)
+                           for info in self.classes(self.type_map.get(callee.expr))]
+        else:
+            return False
+        for definition in definitions:
+            if isinstance(definition, mypy.nodes.Decorator):
+                definition = definition.func
+            if (isinstance(definition, mypy.nodes.FuncDef) and
+                    isinstance(definition.type, mypy.types.CallableType) and
+                    definition.type.variables and
+                    any(definition.fullname.startswith(module + '.')
+                        for module in self.translated)):
+                return True
+        return False
+
+    def classes(self, type: Optional[mypy.types.Type]) -> List[mypy.nodes.TypeInfo]:
+        """The classes whose members a value of the given type has."""
+        type = mypy.types.get_proper_type(type)
+        if isinstance(type, mypy.types.Instance):
+            return [type.type]
+        if isinstance(type, mypy.types.TypeVarType):
+            return self.classes(type.upper_bound)
+        if isinstance(type, mypy.types.UnionType):
+            return [cls for item in type.items for cls in self.classes(item)]
+        if isinstance(type, mypy.types.TupleType):
+            return self.classes(type.partial_fallback)
+        if isinstance(type, mypy.types.TypeType):
+            return self.classes(type.item)
+        if isinstance(type, mypy.types.CallableType) and type.is_type_obj():
+            return [type.type_object()]
+        return []
+
     def record_expr_type(self, node: mypy.nodes.Expression):
         """
-        Records mypy's type for a collection literal or a constructor call,
-        whose type arguments mypy infers from the context (an annotation, the
-        callee's parameter, an enclosing literal) as well as the elements.
+        Records mypy's type for a collection literal, a constructor call or a
+        call of a function with type variables of its own, whose type mypy
+        infers from the context (an annotation, the callee's parameter, an
+        enclosing literal) as well as the elements or arguments.
         A type mypy made of classes seen as their constructors is not recorded.
         """
         expr_type = self.type_map.get(node)
-        if (expr_type is not None and not has_any_type(expr_type)
+        span = self.span(node)
+        if (expr_type is not None and span is not None and not has_any_type(expr_type)
                 and not expr_type.accept(HasTypeObject())):
-            self.expr_types[(node.line, self.col(node))] = expr_type
+            self.expr_types[span] = expr_type
+
+    def span(self, node) -> Optional[Tuple[int, int, int, int]]:
+        """The span (util.span) of a mypy AST node, if it has one, as the analyzer has it."""
+        position = (node.line, node.column, getattr(node, 'end_line', None),
+                    getattr(node, 'end_column', None))
+        if None in position or min(position) < 0:
+            return None
+        line, column, end_line, end_column = position
+        return (line, self.char_column(line, column), end_line,
+                self.char_column(end_line, end_column))
 
     def type_of(self, node):
         if hasattr(node, 'node') and isinstance(node.node, mypy.nodes.MypyFile):
@@ -603,7 +660,9 @@ class TypeInfo:
     def _collect(self, result, module_name: str) -> None:
         """Collects the type information of the main file of the given mypy
         build and of everything it transitively imports."""
-        relevant_files = [(name, result.graph[name]) for name in self._imported(result)]
+        names = self._imported(result)
+        translated = frozenset(names)
+        relevant_files = [(name, result.graph[name]) for name in names]
 
         for name, file_graph in relevant_files:
             file = file_graph.tree
@@ -614,13 +673,14 @@ class TypeInfo:
             self.files[name] = file.path
             visitor = TypeVisitor(result.types, name,
                                   file.ignored_lines, real_name,
-                                  self.sources.get(os.path.abspath(file.path), ''))
+                                  self.sources.get(os.path.abspath(file.path), ''),
+                                  translated)
             visitor.prefix = name.split('.')
             visitor.visit(file)
             self.all_types.update(visitor.all_types)
             self.alt_types.update(visitor.alt_types)
-            for (line, column), expr_type in visitor.expr_types.items():
-                self.expr_types[(name, line, column)] = expr_type
+            for span, expr_type in visitor.expr_types.items():
+                self.expr_types[(name,) + span] = expr_type
             self.type_aliases.update(visitor.type_aliases)
             self.type_vars.update(visitor.type_vars)
             self.ghost_names.update(visitor.ghost_names)
@@ -657,12 +717,12 @@ class TypeInfo:
         else:
             return result, alts
 
-    def get_expr_type(self, module: str, line: int, column: int):
+    def get_expr_type(self, module: str, span: Tuple[int, int, int, int]):
         """
-        Looks up the recorded type of the collection literal or constructor
-        call at the given position of the given module, if any.
+        Looks up the recorded type (TypeVisitor.record_expr_type) of the
+        expression with the given span (util.span) in the given module, if any.
         """
-        return self.expr_types.get((module, line, column))
+        return self.expr_types.get((module,) + span)
 
     def get_func_type(self, prefix: List[str]):
         """
@@ -728,6 +788,10 @@ class TypeInfo:
 
     def is_type_var(self, type: mypy.types.Type) -> bool:
         return isinstance(type, mypy.types.TypeVarType)
+
+    def mentioned_type_vars(self, type: mypy.types.Type) -> List[mypy.types.TypeVarType]:
+        """The type variables ``type`` mentions."""
+        return get_type_vars(type)
 
     def is_self_type(self, type: mypy.types.Type) -> bool:
         """typing.Self, a type variable of the methods of its class."""

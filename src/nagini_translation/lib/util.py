@@ -242,6 +242,16 @@ def get_column(node: ast.AST) -> Optional[int]:
     return node.col_offset if hasattr(node, 'col_offset') else None
 
 
+def span(node: ast.AST) -> Optional[Tuple[int, int, int, int]]:
+    """
+    Where an expression starts and ends: its first line and column and its last
+    line and the column after it; None for one the parser did not make.
+    """
+    position = tuple(getattr(node, attr, None)
+                     for attr in ('lineno', 'col_offset', 'end_lineno', 'end_col_offset'))
+    return None if None in position else position
+
+
 def char_columns(source: str) -> Callable[[int, int], int]:
     """
     The function from a line of the given source and a column the parser
