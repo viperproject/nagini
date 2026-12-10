@@ -288,9 +288,7 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
             return target.get_specific_type(node)
         if isinstance(target, (PythonMethod, PythonField)):
             receiver = _receiver_type(node, containers, container)
-            if isinstance(node, ast.Call):
-                return call_type(target, node, receiver, module)
-            return member_type(target, receiver, node)
+            return access_type(target, node, receiver, module)
         if isinstance(target, PythonIOOperation):
             return module.global_module.classes[BOOL_TYPE]
 
@@ -395,6 +393,9 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
         body_type = get_type(node.body, containers, container)
         else_type = get_type(node.orelse, containers, container)
         return pairwise_supertype(body_type, else_type)
+    elif (isinstance(node, (ast.BinOp, ast.UnaryOp)) and
+            _recorded_type(node, module) is not None):
+        return _recorded_type(node, module)
     elif isinstance(node, ast.BinOp):
         left_type = get_type(node.left, containers, container)
         right_type = get_type(node.right, containers, container)
@@ -480,7 +481,7 @@ def _get_call_type(node: ast.Call, module: PythonModule,
     if isinstance(call_target, PythonMethod):
         receiver = _receiver_type(node, containers, container)
         if receiver is not None:
-            return call_type(call_target, node, receiver, module)
+            return access_type(call_target, node, receiver, module)
     if (isinstance(call_target, PythonClass) and
             call_target.type_vars):
         # This is a call to a constructor of a generic class; it's not
@@ -602,7 +603,7 @@ def _get_call_type(node: ast.Call, module: PythonModule,
             return module.classes[node.func.id]
         elif module.get_func_or_method(node.func.id) is not None:
             target = module.get_func_or_method(node.func.id)
-            return call_type(target, node, None, module)
+            return access_type(target, node, None, module)
     elif isinstance(node.func, ast.Attribute):
         rectype = get_type(node.func.value, containers, container)
         if isinstance(rectype, PythonType):
@@ -610,7 +611,7 @@ def _get_call_type(node: ast.Call, module: PythonModule,
             if target is None:
                 raise UnsupportedException(
                     node, "Unsupported builtin function '{}'.".format(node.func.attr))
-            return call_type(target, node, rectype, module)
+            return access_type(target, node, rectype, module)
     else:
         raise UnsupportedException(node)
 
@@ -688,9 +689,9 @@ def member_type(member: Union[PythonMethod, PythonField], receiver: Optional[Pyt
                 node: ast.AST) -> Optional[PythonType]:
     """
     The type of ``member``, a field or the result of a method, on a receiver of
-    type ``receiver`` (None for none): its declared type with the receiver's
-    type arguments for the type variables of its class, and for those of a
-    method's own their bounds.
+    type ``receiver`` (None for none): its declared type with the values the
+    receiver's type gives the type variables of its class (Self included),
+    and for those of a method's own their bounds.
     """
     generic_type = member.generic_type if isinstance(member, PythonMethod) else -1
     type_args = receiver.get_bound_type_vars() if receiver is not None else {}
@@ -707,20 +708,17 @@ def member_type(member: Union[PythonMethod, PythonField], receiver: Optional[Pyt
         return type_args[type_var]
     if member.type is None or not member.type.contains_type_var():
         return member.type
-    result = member.type
     if isinstance(member, PythonMethod):
-        # A bound may name the class's type variables, as Self's does.
-        result = result.substitute({var: var.bound for var in member.type_vars.values()})
-    return result.substitute(type_args)
+        type_args.update({var: var.bound for var in member.type_vars.values()})
+    return member.type.substitute(type_args)
 
 
-def call_type(target: Union[PythonMethod, PythonField], node: ast.AST,
-              receiver: Optional[PythonType], module: PythonModule) -> Optional[PythonType]:
+def access_type(target: Union[PythonMethod, PythonField], node: ast.AST,
+                receiver: Optional[PythonType], module: PythonModule) -> Optional[PythonType]:
     """
-    The type of ``node``, a call of ``target`` on a receiver of type
+    The type of ``node``, a call or read of ``target`` on a receiver of type
     ``receiver`` (None for none): the one mypy inferred, if recorded, as it is
-    for a call of a function with type variables of its own; else its
-    ``member_type``.
+    for a member with type variables of its own; else its ``member_type``.
     """
     recorded = _recorded_type(node, module)
     if recorded is not None:

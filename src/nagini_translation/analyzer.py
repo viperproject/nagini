@@ -557,7 +557,8 @@ class Analyzer(ast.NodeVisitor):
         (TypeVisitor.record_expr_type), as the module's expr_types record it
         for the resolver.
         """
-        if not isinstance(node, (ast.List, ast.Set, ast.Dict, ast.Tuple, ast.Call)):
+        if not isinstance(node, (ast.List, ast.Set, ast.Dict, ast.Tuple, ast.Call,
+                                 ast.Attribute, ast.BinOp, ast.UnaryOp)):
             return None
         # Nodes the analyzer synthesizes (dataclass methods) have no position,
         # and mypy never saw them.
@@ -814,6 +815,9 @@ class Analyzer(ast.NodeVisitor):
                 if not (isinstance(base, ast.Name) and
                         base.id in MYPY_SUPERCLASSES):
                     actual_bases.append(base)
+
+        bound = GenericType(cls, list(cls.type_vars.values())) if cls.type_vars else cls
+        cls.self_type = TypeVar('Self', bound, self.module, target_type=cls)
 
         if len(actual_bases) > 0:
             cls.superclass = self.find_or_create_target_class(actual_bases[0])
@@ -1991,17 +1995,20 @@ class Analyzer(ast.NodeVisitor):
         name = mypy_type.name
         if bound_type_vars and name in bound_type_vars:
             return bound_type_vars[name]
-        if self.current_function and self.types.is_self_type(mypy_type):
-            bound = mypy_type.upper_bound
-        elif name in self.module.type_vars:
+        if self.types.is_self_type(mypy_type):
+            cls = self.convert_type(mypy_type.upper_bound.type, node)
+            if cls.self_type is None:
+                raise UnsupportedException(
+                    node, 'typing.Self of class {} before its definition'.format(cls.name))
+            return cls.self_type
+        if name in self.module.type_vars:
             if self.current_class and name in self.current_class.type_vars:
                 return self.current_class.type_vars[name]
             bound = self.module.type_vars[name][0]
         else:
             raise UnsupportedException(
-                node, 'type variable {} that this module does not declare (typing.Self '
-                      'outside a method and unparameterized generic types are not '
-                      'supported)'.format(name))
+                node, 'type variable {} that this module does not declare (unparameterized '
+                      'generic types are not supported)'.format(name))
         if name in self.current_function.type_vars:
             return self.current_function.type_vars[name]
         bound_type = self._type_var_bound(name, bound, node)
@@ -2069,6 +2076,8 @@ class Analyzer(ast.NodeVisitor):
             if alts and key in alts:
                 return self.convert_type(alts[key], node)
             return self.convert_type(type, node)
+        elif isinstance(node, ast.Attribute) and self.expr_type(node) is not None:
+            return self.expr_type(node)
         elif isinstance(node, ast.Attribute):
             receiver = self.typeof(node.value)
             nested = self._nested_class(receiver, node.attr)
@@ -2077,14 +2086,6 @@ class Analyzer(ast.NodeVisitor):
             return union_of([self._member_type(type, node, receiver)
                              for type in receiver.case_types()])
         elif isinstance(node, ast.arg):
-            # Special case for cls parameter of classmethods; for those, we
-            # return the type 'type[C]', where C is the class the method
-            # belongs to.
-            if self.current_function.method_type == MethodType.class_method:
-                args_list = self.current_function.node.args.args
-                if args_list and node is args_list[0]:
-                    cls = self.module.global_module.classes['type']
-                    return GenericType(cls, [self.current_class])
             context = []
             if self.current_class:
                 context.extend(self.current_class.full_name)
@@ -2165,7 +2166,8 @@ class Analyzer(ast.NodeVisitor):
         ``case_types`` of ``receiver``, or with ``called`` that of a call
         of it, as the type collector records it for the closest of the
         classes of ``case`` it has a record for (PythonModule.get_type), over
-        that class's type variables, with their bounds for the member's own.
+        that class's type variables and Self, with their bounds for the
+        member's own.
         """
         if case.python_class.is_adt and case.python_class.get_field(node.attr):
             return case.python_class.get_field(node.attr).type
@@ -2183,7 +2185,7 @@ class Analyzer(ast.NodeVisitor):
         class_vars = cls.type_vars if cls else {}
         type_vars = dict(class_vars)
         for var in self.types.mentioned_type_vars(type) if type else []:
-            if var.name not in class_vars:
+            if var.name not in class_vars and not self.types.is_self_type(var):
                 type_vars[var.name] = self.convert_type(var.upper_bound, node, class_vars)
         return self.convert_type(type, node, type_vars)
 

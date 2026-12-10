@@ -47,7 +47,7 @@ from nagini_translation.lib.util import (
 )
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 
 class MethodTranslator(CommonTranslator):
@@ -234,25 +234,8 @@ class MethodTranslator(CommonTranslator):
         """
         Creates 'typeof' preconditions for function arguments.
         """
-        args = func.get_args()
-        pres = []
-        for i, arg in enumerate(args):
-            if not (arg.type.name in PRIMITIVES):
-                if i == 0:
-                    if is_constructor:
-                        continue
-                    if func.method_type == MethodType.class_method:
-                        cls_arg = arg.ref()
-                        type_type = ctx.module.global_module.classes[TYPE_TYPE]
-                        type_check = self.type_factory.type_check(
-                            cls_arg, type_type, self.no_position(ctx), ctx)
-                        pres.append(type_check)
-                        type_check = self.type_factory.subtype_check(
-                            self.to_pytype(cls_arg, ctx), func.cls, self.no_position(ctx), ctx)
-                        pres.append(type_check)
-                        continue
-                type_check = self.get_parameter_typeof(arg, ctx)
-                pres.append(type_check)
+        args = [arg.ref() for arg in func.get_args()]
+        pres = self.argument_type_checks(func, args, ctx, is_constructor=is_constructor)
         if func.var_arg:
             type_check = self.get_parameter_typeof(func.var_arg, ctx)
             pres.append(type_check)
@@ -272,22 +255,47 @@ class MethodTranslator(CommonTranslator):
                                                        pos, info)
             pres.append(type_check)
             pres.append(acc_pred)
-        if func.cls and func.method_type == MethodType.normal:
-            # Add upper bound information for type variables.
-            for name, var in func.cls.type_vars.items():
-                var_expr = self.type_factory.translate_type_literal(var, pos,
-                                                                    ctx)
-                check = self.type_factory.subtype_check(var_expr, var.bound,
-                                                        pos, ctx)
-                pres.append(check)
-        if func.name != 'Eval':
+        return pres
+
+    def argument_type_checks(self, method: PythonMethod, args: List[Expr], ctx: Context,
+                             boxed: bool = False,
+                             is_constructor: bool = False) -> List[Expr]:
+        """
+        What the precondition of ``method`` states about the types of its
+        arguments ``args``, one per parameter, with its type variables bound
+        to their values for them: each has its parameter's type, the receiver
+        is an instance of the class (``cls`` the class or a subclass), and the
+        type variables are within their bounds. Arguments of primitive types
+        need no check unless ``boxed``.
+        """
+        pos = self.no_position(ctx)
+        checks = []
+        for i, (param, arg) in enumerate(zip(method.get_args(), args)):
+            if param.type.name in PRIMITIVES and not boxed:
+                continue
+            if i == 0 and is_constructor:
+                continue
+            if i == 0 and method.cls and method.method_type is MethodType.class_method:
+                type_type = ctx.module.global_module.classes[TYPE_TYPE]
+                checks.append(self.type_factory.type_check(arg, type_type, pos, ctx))
+                checks.append(self.type_factory.subtype_check(
+                    self.to_pytype(arg, ctx), method.cls, pos, ctx))
+            elif i == 0 and method.cls and method.method_type is MethodType.normal:
+                # An instance of its class, whatever its annotation.
+                checks.append(self.type_check(arg, method.cls.self_type.bound, pos, ctx))
+            else:
+                checks.append(self.type_check(arg, param.type, pos, ctx))
+        if method.cls and method.method_type is MethodType.normal:
+            for var in method.cls.type_vars.values():
+                var_expr = self.type_factory.translate_type_literal(var, pos, ctx)
+                checks.append(self.type_factory.subtype_check(var_expr, var.bound, pos, ctx))
+        if method.name != 'Eval':
             # Make an exception for Eval because it uses type variables in ways we don't
             # generally support.
-            for name, var in func.type_vars.items():
-                check = self.type_factory.subtype_check(var.type_expr, var.bound,
-                                                        pos, ctx)
-                pres.append(check)
-        return pres
+            for var in method.type_vars.values():
+                var_expr = self.type_factory.translate_type_literal(var, pos, ctx)
+                checks.append(self.type_factory.subtype_check(var_expr, var.bound, pos, ctx))
+        return checks
 
     def _translate_params(self, func: PythonMethod,
                           ctx: Context) -> List[VarDecl]:
@@ -474,50 +482,55 @@ class MethodTranslator(CommonTranslator):
         return assign_stmts
 
     def bind_type_vars(self, method: PythonMethod, ctx: Context) -> None:
+        """Binds the type variables of ``method`` to their values in its body."""
+        ctx.bound_type_vars = self.type_var_values(
+            method, [arg.ref() for arg in method.args.values()], ctx)
+
+    def type_var_values(self, method: PythonMethod, args: List[Expr],
+                        ctx: Context) -> Dict[Tuple[str, ...], Expr]:
         """
-        Binds the names of type variables of the given method and its class
-        and superclasses to expressions denoting the values of said types.
+        The values of the type variables of ``method``, its class and its
+        superclasses (by ``TypeVar.key``) where its parameters have the values
+        ``args``: Self is the type of the object or class it is called on, the
+        class's type variables are that type's arguments, and the method's own
+        are given by the parameters that define them.
         """
-        ctx.bound_type_vars = {}
-        # Class type variables first.
-        if method.cls and method.method_type is MethodType.normal:
+        result = {}
+        if method.cls and method.method_type is not MethodType.static_method:
+            if method.method_type is MethodType.class_method:
+                self_literal = self.to_pytype(args[0], ctx)
+            else:
+                self_literal = self.type_factory.typeof(args[0], ctx)
+            for var in method.cls.self_types():
+                result[var.key] = self_literal
             cls = method.cls
-            while cls:
-                for name, var in cls.type_vars.items():
-                    self_arg = next(iter(method.args.values())).ref()
-                    literal = self.type_factory.get_ref_type_arg(self_arg,
-                                                                 var.target_type,
-                                                                 var.index, ctx)
-                    ctx.bound_type_vars[(var.target_type.name, name)] = literal
+            while cls and method.method_type is MethodType.normal:
+                for var in cls.type_vars.values():
+                    result[var.key] = self.type_factory.get_type_arg(
+                        self_literal, var.target_type, var.index, ctx)
                 cls = cls.superclass
                 if isinstance(cls, GenericType):
                     cls = cls.cls
-        # Now method type variables.
         for name, var in method.type_vars.items():
             if method.name == 'Eval' and name == 'V':
                 # Eval uses type parameters in ways we don't usually support;
                 # while translating it, we're treating the type parameter V as
                 # type object.
                 object_type = ctx.module.global_module.classes[OBJECT_TYPE]
-                literal = self.type_factory.translate_type_literal(
+                result[var.key] = self.type_factory.translate_type_literal(
                     object_type, self.no_position(ctx), ctx)
-            elif callable(var.type_expr):
-                # var.type_expr is currently the function that will create the
-                # type expression when given the parameter that defines the
-                # type variable (identified by var.target_node).
-                for i, python_var in enumerate(method.args.values()):
-                    if python_var.node is var.target_node:
-                        ref = python_var.ref()
-                typeof = self.type_factory.typeof(ref, ctx)
-                literal = var.type_expr(self.type_factory, typeof, ctx)
-                var.type_expr = literal
             elif var.type_expr is None:
                 raise UnsupportedException(
                     var.target_node,
                     "type variable {} that no parameter's type determines".format(name))
             else:
-                literal = var.type_expr
-            ctx.bound_type_vars[(var.name,)] = literal
+                # var.type_expr gives its value from the type of the parameter
+                # that defines it (var.target_node).
+                arg = next(arg for arg, param in zip(args, method.args.values())
+                           if param.node is var.target_node)
+                result[var.key] = var.type_expr(self.type_factory,
+                                                self.type_factory.typeof(arg, ctx), ctx)
+        return result
 
     def _check_self_type(self, method: PythonMethod, ctx: Context) -> Stmt:
         """

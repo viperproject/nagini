@@ -2,11 +2,14 @@
 # http://creativecommons.org/publicdomain/zero/1.0/
 
 from nagini_contracts.contracts import *
-from typing import Generic, Optional, Self, TypeVar
+from nagini_contracts.obligations import MustTerminate
+from nagini_contracts.thread import Thread
+from typing import Generic, Optional, Self, Type, TypeVar
 
 
 T = TypeVar('T')
 U = TypeVar('U')
+M = TypeVar('M', bound='Maker')
 
 
 class A:
@@ -128,3 +131,128 @@ def property_self(p: P) -> int:
     Requires(Acc(p.n))
     Ensures(Acc(p.n) and Result() == p.n)
     return p.itself.n
+
+
+class Node:
+    def __init__(self) -> None:
+        self.next: Optional[Self] = None
+        Ensures(Acc(self.next) and self.next is None)
+
+    def link(self, n: Self) -> None:
+        Requires(Acc(self.next))
+        Requires(MustTerminate(1))
+        Ensures(Acc(self.next) and self.next is n)
+        self.next = n
+
+
+class SubNode(Node):
+    @Pure
+    def only_sub(self) -> int:
+        return 3
+
+
+def chain() -> None:
+    s = SubNode()
+    t = SubNode()
+    s.link(t)
+    n = s.next
+    assert n is not None
+    assert n.only_sub() == 3
+
+
+def set_next(n: Node) -> None:
+    Requires(MaySet(n, 'next'))
+    Ensures(Acc(n.next))
+    n.next = None
+
+
+def sub_next(s: SubNode) -> int:
+    Requires(Acc(s.next) and s.next is not None)
+    Ensures(Acc(s.next) and Result() == 3)
+    return s.next.only_sub()
+
+
+def node_next(n: Node) -> None:
+    Requires(Acc(n.next) and n.next is not None)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert isinstance(n.next, SubNode)
+
+
+# A thread's target has Self of its own receiver, not of the method that starts it.
+class Spawner(Node):
+    def spawn(self) -> None:
+        a = Node()
+        b = Node()
+        t = Thread(None, target=a.link, args=(b,))
+        t.start(Node.link)
+        #:: ExpectedOutput(assert.failed:assertion.false)
+        assert isinstance(b, SubNode)
+
+
+def spawn_and_join() -> None:
+    a = SubNode()
+    b = SubNode()
+    t = Thread(None, target=a.link, args=(b,))
+    t.start(Node.link)
+    t.join(Node.link)
+    assert a.next is b
+
+
+def spawn_wrong() -> None:
+    a = SubNode()
+    #:: ExpectedOutput(thread.creation.failed:invalid.argument.type)
+    t = Thread(None, target=a.link, args=(Node(),))
+
+
+def spawn_wrong_receiver() -> None:
+    #:: ExpectedOutput(thread.creation.failed:invalid.argument.type)
+    t = Thread(None, target=Node.link, args=(object(), Node()))
+
+
+class Maker:
+    @classmethod
+    def make(cls) -> Self:
+        return cls()
+
+    @classmethod
+    def create(cls: Type[M]) -> M:
+        return cls()
+
+
+class SubMaker(Maker):
+    @Pure
+    def only_sub(self) -> int:
+        return 4
+
+
+def makers() -> None:
+    assert SubMaker.make().only_sub() == 4
+    assert SubMaker.create().only_sub() == 4
+    assert isinstance(Maker.make(), Maker)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert isinstance(Maker.make(), SubMaker)
+
+
+class Chain(Generic[T]):
+    def __init__(self, v: T) -> None:
+        self.v = v
+        self.nxt: Optional[Self] = None
+        Ensures(Acc(self.v) and self.v is v and Acc(self.nxt) and self.nxt is None)
+
+    def set_nxt(self, c: Self) -> None:
+        Requires(Acc(self.nxt))
+        Ensures(Acc(self.nxt) and self.nxt is c)
+        self.nxt = c
+
+
+def generic_chain() -> None:
+    c = Chain(1)
+    d = Chain(2)
+    c.set_nxt(d)
+    assert c.nxt is d
+
+
+def generic_next(c: Chain[int]) -> int:
+    Requires(Acc(c.nxt) and c.nxt is not None and Acc(c.nxt.v))
+    Ensures(Acc(c.nxt) and c.nxt is not None and Acc(c.nxt.v) and Result() == c.nxt.v + 1)
+    return c.nxt.v + 1

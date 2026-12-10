@@ -126,3 +126,31 @@ def subclass_of_generic(b: IntBox) -> int:
 
 def own_and_class_type_vars(b: Box[int], c: B) -> None:
     assert b.pick(c).only_b() == 3
+
+
+class C(A):
+    @Pure
+    def __add__(self, o: T) -> T:
+        return o
+
+    @Pure
+    def __pos__(self: T) -> T:
+        return self
+
+    @property
+    def same(self: T) -> T:
+        return self
+
+
+class D(C):
+    @Pure
+    def only_d(self) -> int:
+        return 5
+
+
+def own_type_var_operators(d: D, e: D) -> None:
+    assert (d + e).only_d() == 5
+    assert (+d).only_d() == 5
+    assert d.same.only_d() == 5
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert (+d).only_d() == 4

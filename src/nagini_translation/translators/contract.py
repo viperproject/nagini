@@ -41,6 +41,7 @@ from nagini_translation.lib.program_nodes import (
     PythonModule,
     PythonType,
     same_in_cases,
+    union_of,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -48,6 +49,7 @@ from nagini_translation.lib.typedefs import (
     Stmt,
     StmtsAndExpr,
 )
+from nagini_translation.lib.resolver import member_type
 from nagini_translation.lib.util import (
     construct_lambda_prefix,
     find_loop_for_previous,
@@ -315,7 +317,8 @@ class ContractTranslator(CommonTranslator):
                                      pos, info)
         field_acc = self.viper.FieldAccess(rec, sil_field, pos, info)
         full_perm = self.viper.FullPerm(pos, info)
-        normal_acc = self._translate_acc_field(field_acc, field.type, full_perm, pos, ctx)
+        field_type = union_of([member_type(field, case, node) for case in rec_type.case_types()])
+        normal_acc = self._translate_acc_field(field_acc, field_type, full_perm, pos, ctx)
         normal_perm = self.viper.CurrentPerm(field_acc, pos, info)
         have_normal_perm = self.viper.PermGtCmp(normal_perm, self.viper.NoPerm(pos, info),
                                                 pos, info)

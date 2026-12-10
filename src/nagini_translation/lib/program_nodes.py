@@ -377,6 +377,33 @@ class PythonType(metaclass=ABCMeta):
         return self
 
     def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
+        """
+        The values that the type variables of the class of a value of this
+        type and of its superclasses have: their type arguments
+        (``class_type_args``), and this type for each class's Self.
+        """
+        result = self.class_type_args()
+        result.update({var: self for var in self.self_types()})
+        return result
+
+    def self_types(self) -> List['TypeVar']:
+        """
+        The Self of the class of a value of this type and of its superclasses:
+        the type of the value in their members.
+        """
+        result = []
+        cls = self.python_class
+        while cls:
+            if cls.self_type:
+                result.append(cls.self_type)
+            cls = cls.superclass.python_class if cls.superclass else None
+        return result
+
+    def class_type_args(self) -> Dict['TypeVar', 'PythonType']:
+        """
+        The type arguments of the class of a value of this type and of its
+        superclasses, by their type variables.
+        """
         return {}
 
     def splits(self) -> bool:
@@ -473,8 +500,13 @@ class TypeVar(PythonType, ContainerInterface):
     def superclass(self) -> PythonType:
         return self.bound
 
-    def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
-        return self.bound.get_bound_type_vars()
+    @property
+    def key(self) -> Tuple[str, ...]:
+        """Its key in Context.bound_type_vars."""
+        return (self.target_type.name, self.name) if self.target_type else (self.name,)
+
+    def class_type_args(self) -> Dict['TypeVar', 'PythonType']:
+        return self.bound.class_type_args()
 
     def issubtype(self, other: PythonType) -> bool:
         if isinstance(other, UnionType):
@@ -527,6 +559,9 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
         self.defined = False
         self._has_classmethod = False
         self.type_vars = OrderedDict()
+        # typing.Self in its body (TypeVar), the type of the object its members
+        # are accessed on; None for a class whose body is not analyzed.
+        self.self_type = None
         # True for built-ins which Nagini treats as non-generic (so type_vars
         # is empty). In particular, if mypy treats them as generic (such as
         # slice) the type arguments are ignored.
@@ -537,9 +572,9 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
         # This flag is set transitively across subclasses.
         self.is_ghost = False # infer
 
-    def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
+    def class_type_args(self) -> Dict['TypeVar', 'PythonType']:
         if self.superclass:
-            return self.superclass.get_bound_type_vars()
+            return self.superclass.class_type_args()
         return {}
 
     @property
@@ -931,9 +966,9 @@ class GenericType(PythonType):
         self.type_args = args
         self.exact_length = exact_length
 
-    def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
+    def class_type_args(self) -> Dict['TypeVar', 'PythonType']:
         res = {k: v for (k, v) in zip(self.cls.type_vars.values(), self.type_args)}
-        res.update(self.superclass.get_bound_type_vars())
+        res.update(self.superclass.class_type_args())
         return res
 
     def substitute(self, types: Dict['TypeVar', 'PythonType']):

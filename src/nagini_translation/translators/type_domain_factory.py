@@ -418,14 +418,14 @@ class TypeDomainFactory:
             type_arg_decls.append(
                 self.viper.LocalVarDecl('args', seq_type, position, info))
         else:
-            for name, var in type.type_vars.items():
+            for name, type_param in type.type_vars.items():
                 var = self.viper.LocalVar(name, self.type_type(), position,
                                           info)
                 type_args.append(var)
                 type_arg_decls.append(self.viper.LocalVarDecl(name,
                                                               self.type_type(),
                                                               position, info))
-                ctx.bound_type_vars[(type.name, name)] = var
+                ctx.bound_type_vars[type_param.key] = var
 
         type_var = self.viper.LocalVar('class', self.type_type(), position,
                                        info)
@@ -937,13 +937,7 @@ class TypeDomainFactory:
         """
         info = self.no_info(ctx)
         if isinstance(type, TypeVar):
-            if type.target_type:
-                # Type parameter belongs to generic class.
-                key = (type.target_type.name, type.name)
-            else:
-                # Type parameter belongs to generic method.
-                key = (type.name,)
-            return ctx.bound_type_vars[key]
+            return ctx.bound_type_vars[type.key]
         if type is None:
             type = ctx.module.global_module.classes['NoneType']
         args = []
@@ -1008,11 +1002,6 @@ class TypeDomainFactory:
                                           self.no_info(ctx),
                                           self.type_domain)
         return result
-
-    def get_ref_type_arg(self, target_expr: Expr, target_type: PythonType,
-                         index: int, ctx: Context):
-        typeof = self.typeof(target_expr, ctx)
-        return self.get_type_arg(typeof, target_type, index, ctx)
 
     def type_comp(self, lhs: Expr, rhs: Expr, ctx: Context, eq=False) -> Expr:
         """

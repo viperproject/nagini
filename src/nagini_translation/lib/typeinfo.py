@@ -170,6 +170,8 @@ class TypeVisitor(TraverserVisitor):
         self.visit_func_def(node.func)
 
     def visit_member_expr(self, node: mypy.nodes.MemberExpr):
+        if self.reads_generic(node):
+            self.record_expr_type(node)
         rectype = self.type_of(node.expr)
         if (not self._is_result_call(node.expr) and
                 not isinstance(node.expr, mypy.nodes.IndexExpr) and
@@ -358,6 +360,16 @@ class TypeVisitor(TraverserVisitor):
             self.visit(a)
         self.visit(node.callee)
 
+    def visit_op_expr(self, node: mypy.nodes.OpExpr):
+        if self.operates_generic(node):
+            self.record_expr_type(node)
+        super().visit_op_expr(node)
+
+    def visit_unary_expr(self, node: mypy.nodes.UnaryExpr):
+        if self.operates_generic(node):
+            self.record_expr_type(node)
+        super().visit_unary_expr(node)
+
     def visit_list_expr(self, node: mypy.nodes.ListExpr):
         self.record_expr_type(node)
         super().visit_list_expr(node)
@@ -377,7 +389,7 @@ class TypeVisitor(TraverserVisitor):
     def calls_generic(self, callee: mypy.nodes.Expression) -> bool:
         """
         Whether ``callee`` is a function or method of a translated module with
-        type variables of its own, ``Self`` among them.
+        type variables of its own (``is_generic``).
         """
         if isinstance(callee, mypy.nodes.RefExpr) and callee.node is not None:
             definitions = [callee.node]
@@ -386,16 +398,45 @@ class TypeVisitor(TraverserVisitor):
                            for info in self.classes(self.type_map.get(callee.expr))]
         else:
             return False
-        for definition in definitions:
-            if isinstance(definition, mypy.nodes.Decorator):
-                definition = definition.func
-            if (isinstance(definition, mypy.nodes.FuncDef) and
-                    isinstance(definition.type, mypy.types.CallableType) and
-                    definition.type.variables and
-                    any(definition.fullname.startswith(module + '.')
-                        for module in self.translated)):
+        return any(self.is_generic(definition) for definition in definitions)
+
+    def reads_generic(self, node: mypy.nodes.MemberExpr) -> bool:
+        """
+        Whether ``node`` reads a property of a class of a translated module
+        with type variables of its own (``is_generic``).
+        """
+        for info in self.classes(self.type_map.get(node.expr)):
+            member = info.get(node.name)
+            definition = member.node if member else None
+            if isinstance(definition, mypy.nodes.OverloadedFuncDef):
+                # A property with a setter.
+                definition = definition.items[0]
+            if (isinstance(definition, mypy.nodes.Decorator) and
+                    definition.func.is_property and self.is_generic(definition)):
                 return True
         return False
+
+    def operates_generic(self, node: mypy.nodes.Expression) -> bool:
+        """
+        Whether ``node``, an operator expression, calls a method of a
+        translated module with type variables of its own (``is_generic``).
+        """
+        method_type = mypy.types.get_proper_type(node.method_type)
+        return (isinstance(method_type, mypy.types.CallableType) and
+                self.is_generic(method_type.definition))
+
+    def is_generic(self, definition: Optional[mypy.nodes.Node]) -> bool:
+        """
+        Whether ``definition`` is a function or method of a translated module
+        with type variables of its own, ``Self`` among them.
+        """
+        if isinstance(definition, mypy.nodes.Decorator):
+            definition = definition.func
+        return (isinstance(definition, mypy.nodes.FuncDef) and
+                isinstance(definition.type, mypy.types.CallableType) and
+                bool(definition.type.variables) and
+                any(definition.fullname.startswith(module + '.')
+                    for module in self.translated))
 
     def classes(self, type: Optional[mypy.types.Type]) -> List[mypy.nodes.TypeInfo]:
         """The classes whose members a value of the given type has."""
@@ -416,10 +457,11 @@ class TypeVisitor(TraverserVisitor):
 
     def record_expr_type(self, node: mypy.nodes.Expression):
         """
-        Records mypy's type for a collection literal, a constructor call or a
-        call of a function with type variables of its own, whose type mypy
-        infers from the context (an annotation, the callee's parameter, an
-        enclosing literal) as well as the elements or arguments.
+        Records mypy's type for a collection literal, a constructor call, or a
+        call, property read or operator of a method or function with type
+        variables of its own (``is_generic``), whose type mypy infers from the
+        context (an annotation, the callee's parameter, an enclosing literal,
+        the receiver) as well as the elements or arguments.
         A type mypy made of classes seen as their constructors is not recorded.
         """
         expr_type = self.type_map.get(node)

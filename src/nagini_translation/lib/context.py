@@ -18,7 +18,7 @@ from nagini_translation.lib.program_nodes import (
     PythonVarBase,
 )
 from nagini_translation.lib.typedefs import Expr
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 
 class Context:
@@ -155,6 +155,19 @@ class Context:
         finally:
             for name in aliases:
                 self.remove_alias(name)
+
+    @contextmanager
+    def type_vars_bound(self, values: Dict[Tuple[str, ...], Expr]) -> None:
+        """
+        Execute with the type variables bound to ``values`` (by
+        ``TypeVar.key``) in place of the current bindings.
+        """
+        outer = self.bound_type_vars
+        self.bound_type_vars = values
+        try:
+            yield
+        finally:
+            self.bound_type_vars = outer
 
     @contextmanager
     def aliases_context(self) -> None:

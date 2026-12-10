@@ -1,7 +1,7 @@
 # Any copyright is dedicated to the Public Domain.
 # http://creativecommons.org/publicdomain/zero/1.0/
 
-from typing import Optional
+from typing import Optional, TypeVar
 
 from nagini_contracts.contracts import *
 from nagini_contracts.thread import Thread, MayStart, getArg, getMethod
@@ -17,6 +17,9 @@ class Cell:
         Requires(Acc(self.val))
         Ensures(Acc(self.val) and self.val == Old(self.val) + n)
         self.val = self.val + n
+
+
+C = TypeVar('C', bound=Cell)
 
 
 def decr(c: Cell, n: int) -> int:
@@ -62,3 +65,28 @@ def client_optional_receiver(cl: Optional[Cell]) -> Thread:
     Requires(cl is not None)
     Ensures(MayStart(Result()))
     return Thread(None, target=cl.incr, args=(3,))
+
+
+def reset(c: C) -> None:
+    Requires(Acc(c.val))
+    c.val = 0
+
+
+def client_create_wrong_receiver() -> None:
+    #:: ExpectedOutput(thread.creation.failed:invalid.argument.type)
+    t = Thread(None, target=Cell.incr, args=(object(), 3))
+
+
+def client_create_out_of_bound() -> None:
+    #:: ExpectedOutput(thread.creation.failed:invalid.argument.type)
+    t = Thread(None, target=reset, args=(object(),))
+
+
+def add(a: int, b: int) -> None:
+    pass
+
+
+def client_create_two_wrong(x: object, y: object) -> None:
+    Requires(not isinstance(x, int) and not isinstance(y, int))
+    #:: ExpectedOutput(thread.creation.failed:invalid.argument.type)
+    t = Thread(None, target=add, args=(x, y))

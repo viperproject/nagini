@@ -34,7 +34,7 @@ from nagini_translation.lib.typedefs import (
 )
 from nagini_translation.lib.typeinfo import TypeInfo
 from nagini_translation.lib.viper_ast import ViperAST
-from typing import List, Set, Tuple, Union
+from typing import Dict, List, Set, Tuple, Union
 
 
 class TranslatorConfig:
@@ -357,6 +357,20 @@ class AbstractTranslator(metaclass=ABCMeta):
 
     def bind_type_vars(self, method: PythonMethod, ctx: Context) -> None:
         return self.config.method_translator.bind_type_vars(method, ctx)
+
+    def type_var_values(self, method: PythonMethod, args: List[Expr],
+                        ctx: Context) -> Dict[Tuple[str, ...], Expr]:
+        return self.config.method_translator.type_var_values(method, args, ctx)
+
+    def argument_type_checks(self, method: PythonMethod, args: List[Expr], ctx: Context,
+                             boxed: bool = False) -> List[Expr]:
+        return self.config.method_translator.argument_type_checks(method, args, ctx,
+                                                                  boxed=boxed)
+
+    def thread_target_context(self, method: PythonMethod, thread: Expr,
+                              position: Position, ctx: Context):
+        return self.config.call_translator.thread_target_context(method, thread,
+                                                                 position, ctx)
 
     def create_tuple(self, vals: List[Expr], val_types: List[PythonType],
                      node: ast.AST, ctx: Context) -> Expr:

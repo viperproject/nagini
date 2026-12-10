@@ -8,7 +8,8 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 import ast
 import copy
 from collections import OrderedDict
-from typing import Dict, List, Optional, Tuple, Union
+from contextlib import contextmanager
+from typing import Dict, Iterator, List, Optional, Tuple, Union
 
 from nagini_contracts.contracts import (
     CONTRACT_FUNCS,
@@ -303,13 +304,12 @@ class CallTranslator(CommonTranslator):
         current_type = result_type
         while current_type:
             if isinstance(current_type, GenericType):
-                vars_args = zip(current_type.python_class.type_vars.items(),
+                vars_args = zip(current_type.python_class.type_vars.values(),
                                 current_type.type_args)
-                for (name, var), arg in vars_args:
+                for var, arg in vars_args:
                     literal = self.type_factory.translate_type_literal(arg, pos,
                                                                        ctx)
-                    key = (var.target_type.name, name)
-                    ctx.bound_type_vars[key] = literal
+                    ctx.bound_type_vars[var.key] = literal
             current_type = current_type.superclass
 
         fields = list(target_class.python_class.all_fields)
@@ -1534,6 +1534,34 @@ class CallTranslator(CommonTranslator):
                 raise InvalidProgramException(node, 'invalid.thread.creation')
         return thread_arg_stmts, meth_args, target
 
+    @contextmanager
+    def thread_target_context(self, method: PythonMethod, thread: Expr,
+                              pos: Position, ctx: Context) -> Iterator[List[Stmt]]:
+        """
+        Translates in the context of ``method`` as the target of ``thread``: its
+        parameters are aliases of the thread's arguments, and its type variables
+        are bound to their values for those. Yields statements that set the
+        aliases and inhale what the thread's creation checked about the
+        arguments' types.
+        """
+        info = self.no_info(ctx)
+        stmts = []
+        arg_vars = {}
+        for index, (name, arg) in enumerate(method._args.items()):
+            arg_var = ctx.current_function.create_variable('thread_arg', arg.type,
+                                                          self.translator)
+            arg_vars[name] = arg_var
+            index_lit = self.viper.IntLit(index, pos, info)
+            arg_func = self.viper.DomainFuncApp(GET_ARG_FUNC, [thread, index_lit],
+                                                self.viper.Ref, pos, info, THREAD_DOMAIN)
+            stmts.append(self.viper.LocalVarAssign(arg_var.ref(), arg_func, pos, info))
+        arg_refs = [arg_var.ref() for arg_var in arg_vars.values()]
+        with ctx.additional_aliases(arg_vars):
+            with ctx.type_vars_bound(self.type_var_values(method, arg_refs, ctx)):
+                arg_types = self.argument_type_checks(method, arg_refs, ctx, boxed=True)
+                stmts.extend(self.viper.Inhale(check, pos, info) for check in arg_types)
+                yield stmts
+
     def _thread_target(self, node: ast.expr, ctx: Context) -> Optional[PythonNode]:
         """
         What ``node``, a thread's target method, refers to: of a method of a
@@ -1582,17 +1610,21 @@ class CallTranslator(CommonTranslator):
         arg_stmts = []
         arg_assumptions = self.viper.TrueLit(pos, info)
         arg_type_checks = self.viper.TrueLit(pos, info)
-        method_args = list(target._args.values())
+        arg_vals = []
         for i, arg in enumerate(meth_args):
             arg_stmt, arg_val = self.translate_expr(arg, ctx, self.viper.Ref)
             arg_stmts.extend(arg_stmt)
+            arg_vals.append(arg_val)
             index = self.viper.IntLit(i, pos, info)
             arg_func = self.viper.DomainFuncApp(GET_ARG_FUNC, [thread, index],
                                                 self.viper.Ref, pos, info, THREAD_DOMAIN)
             func_equal = self.viper.EqCmp(arg_func, arg_val, pos, info)
             arg_assumptions = self.viper.And(arg_assumptions, func_equal, pos, info)
-            arg_type_check = self.type_check(arg_val, method_args[i].type, pos, ctx)
-            arg_type_checks = self.viper.EqCmp(arg_type_checks, arg_type_check, pos, info)
+        with ctx.type_vars_bound(self.type_var_values(target, arg_vals, ctx)):
+            for arg_type_check in self.argument_type_checks(target, arg_vals, ctx,
+                                                            boxed=True):
+                arg_type_checks = self.viper.And(arg_type_checks, arg_type_check, pos,
+                                                 info)
 
         method_id_type = self.viper.DomainType(METHOD_ID_DOMAIN, {}, [])
         thread_method = self.viper.DomainFuncApp(GET_METHOD_FUNC, [thread],
@@ -1747,58 +1779,43 @@ class CallTranslator(CommonTranslator):
         actual_method = self.viper.DomainFuncApp(GET_METHOD_FUNC, [thread],
                                                  method_id_type, pos, info, THREAD_DOMAIN)
 
-        # Set arg aliases with types
-        for index, arg in enumerate(method._args.values()):
-            arg_var = ctx.current_function.create_variable('thread_arg', arg.type,
-                                                          self.translator)
-            ctx.set_alias(arg.name, arg_var)
-            id = self.viper.IntLit(index, pos, info)
-            arg_func = self.viper.DomainFuncApp(GET_ARG_FUNC, [thread, id],
-                                                self.viper.Ref, pos, info,
-                                                THREAD_DOMAIN)
-            method_stmts.append(self.viper.LocalVarAssign(arg_var.ref(), arg_func,
-                                                          pos, info))
-            method_stmts.append(self.viper.Inhale(self.type_check(arg_var.ref(),
-                                                                  arg.type, pos, ctx,
-                                                                  inhale_exhale=False),
-                                                  pos, info))
-        if method.type:
-            ctx.set_alias(RESULT_NAME, res_var)
-            res_var.type = method.type
+        with self.thread_target_context(method, thread, pos, ctx) as arg_stmts:
+            method_stmts.extend(arg_stmts)
+            if method.type:
+                ctx.set_alias(RESULT_NAME, res_var)
+                res_var.type = method.type
 
-        # Set old values
-        collector = OldExpressionCollector()
-        normalizer = OldExpressionTransformer()
-        normalizer.arg_names = [arg for arg in method._args]
-        for post, _ in method.postcondition:
-            collector.visit(post)
-        for old in collector.expressions:
-            print_old = normalizer.visit(copy.deepcopy(old))
-            key = pprint(print_old)
-            id = self.viper.IntLit(self._get_string_value(key), pos, info)
-            old_func = self.viper.DomainFuncApp(GET_OLD_FUNC, [thread, id],
-                                                self.viper.Ref, pos, info,
-                                                THREAD_DOMAIN)
-            ctx.set_old_expr_alias(key, old_func)
-            old_type = self.get_type(old, ctx)
-            method_stmts.append(self.viper.Inhale(self.type_check(old_func,
-                                                                  old_type, pos, ctx,
-                                                                  inhale_exhale=False),
-                                                  pos, info))
+            # Set old values
+            collector = OldExpressionCollector()
+            normalizer = OldExpressionTransformer()
+            normalizer.arg_names = [arg for arg in method._args]
+            for post, _ in method.postcondition:
+                collector.visit(post)
+            for old in collector.expressions:
+                print_old = normalizer.visit(copy.deepcopy(old))
+                key = pprint(print_old)
+                id = self.viper.IntLit(self._get_string_value(key), pos, info)
+                old_func = self.viper.DomainFuncApp(GET_OLD_FUNC, [thread, id],
+                                                    self.viper.Ref, pos, info,
+                                                    THREAD_DOMAIN)
+                ctx.set_old_expr_alias(key, old_func)
+                old_type = self.get_type(old, ctx)
+                method_stmts.append(self.viper.Inhale(self.type_check(old_func,
+                                                                      old_type, pos, ctx,
+                                                                      inhale_exhale=False),
+                                                      pos, info))
 
-        post_assertion = self.viper.TrueLit(pos, info)
-        ctx.inlined_calls.append(method)
+            post_assertion = self.viper.TrueLit(pos, info)
+            ctx.inlined_calls.append(method)
 
-        # Translate postcondition
-        for post, _ in method.postcondition:
-            _, post_val = self.translate_expr(post, ctx, target_type=self.viper.Bool,
-                                              impure=True)
-            post_assertion = self.viper.And(post_assertion, post_val, pos, info)
+            # Translate postcondition
+            for post, _ in method.postcondition:
+                _, post_val = self.translate_expr(post, ctx, target_type=self.viper.Bool,
+                                                  impure=True)
+                post_assertion = self.viper.And(post_assertion, post_val, pos, info)
 
-        ctx.inlined_calls.pop()
-        ctx.clear_old_expr_aliases()
-        for name in method._args:
-            ctx.remove_alias(name)
+            ctx.inlined_calls.pop()
+            ctx.clear_old_expr_aliases()
         ctx.remove_alias(RESULT_NAME)
         ctx.ignore_waitlevel_constraints = False
 
