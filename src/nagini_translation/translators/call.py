@@ -616,71 +616,34 @@ class CallTranslator(CommonTranslator):
         return arg_stmt + [new_stmt, type_inhale, contents_inhale], new_list.ref(node,
                                                                                  ctx)
 
-    def _translate_bytearray(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
+    def _translate_byte_constructor(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
         """
-        Translates a call to bytearray()
+        Translates a call to bytes() or bytearray() of nothing, or of an int, a
+        list, bytes or a bytearray. bytes() of bytes is its argument.
         """
-        bytearray_class = ctx.module.global_module.classes[BYTEARRAY_TYPE]
-        res_var = ctx.current_function.create_variable('bytearray', bytearray_class, self.translator)
-        targets = [res_var.ref()]
-        result_var = res_var.ref(node, ctx)
-        method_name = None    
-
-        # This could potentially be merged using the "display_name" field
-        # by extending the general code for selecting a specific __init__ call
-        if len(node.args) == 0:
-            call = self.get_method_call(bytearray_class, '__init__', [], [], targets, node, ctx)
-            return call, result_var
-
-        elif len(node.args) == 1:
-            arg_type = self.get_type(node.args[0], ctx)
-
-            if arg_type.name == BYTEARRAY_TYPE:
-                method_name = '__initFromBytearray__'
-
-            if arg_type.name == LIST_TYPE:
-                method_name = '__initFromList__'
-                
-            if arg_type.name == INT_TYPE:
-                method_name = '__initFromInt__'
-            
-        if method_name:
-            target_method = bytearray_class.get_method(method_name)
-            # The __initFrom*__ factories take no receiver, although the call
-            # node syntactically is a constructor call.
-            arg_stmts, arg_vals, arg_types = self.translate_args(
-                target_method, node.args, node.keywords, node, ctx,
-                implicit_receiver=False)
-            constr_call = self.get_method_call(bytearray_class, method_name, arg_vals, arg_types, targets, node, ctx)
-            return arg_stmts + constr_call, res_var.ref(node, ctx)
-
-        raise UnsupportedException(node, 'Unsupported variant of bytearray().')
-
-
-    def _translate_bytes(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
-        """
-        Translates a call to bytes() of nothing, of bytes, or of an int, a list
-        or a bytearray, which make new bytes.
-        """
-        bytes_class = ctx.module.global_module.classes[BYTES_TYPE]
+        cls = ctx.module.global_module.classes[get_func_name(node)]
         if node.keywords or len(node.args) > 1:
-            raise UnsupportedException(node, 'Unsupported variant of bytes().')
-        if not node.args:
+            raise UnsupportedException(node, f'Unsupported variant of {cls.name}().')
+        if not node.args and cls.name == BYTES_TYPE:
             empty = self.viper.EmptySeq(self.viper.Ref, self.to_position(node, ctx), self.no_info(ctx))
-            return [], self.get_function_call(bytes_class, '__create__', [empty, self.get_fresh_int_lit(ctx)],
+            return [], self.get_function_call(cls, '__create__', [empty, self.get_fresh_int_lit(ctx)],
                                               [None, None], node, ctx)
-        arg_type = self.get_type(node.args[0], ctx)
-        if arg_type.name == BYTES_TYPE:
-            return self.translate_expr(node.args[0], ctx)
-        method_name = {INT_TYPE: '__initFromInt__', LIST_TYPE: '__initFromList__',
-                       BYTEARRAY_TYPE: '__initFromBytearray__'}.get(arg_type.name)
-        if method_name is None:
-            raise UnsupportedException(node, 'Unsupported variant of bytes().')
-        res_var = ctx.current_function.create_variable('bytes', bytes_class, self.translator)
-        target_method = bytes_class.get_method(method_name)
+        if not node.args:
+            method_name = '__init__'
+        else:
+            arg_type = self.get_type(node.args[0], ctx)
+            if cls.name == BYTES_TYPE and arg_type.name == BYTES_TYPE:
+                return self.translate_expr(node.args[0], ctx)
+            method_name = {INT_TYPE: '__initFromInt__', LIST_TYPE: '__initFromList__',
+                           BYTES_TYPE: '__initFromBytes__',
+                           BYTEARRAY_TYPE: '__initFromBytearray__'}.get(arg_type.name)
+        target_method = cls.get_method(method_name) if method_name else None
+        if target_method is None:
+            raise UnsupportedException(node, f'Unsupported variant of {cls.name}().')
+        res_var = ctx.current_function.create_variable(cls.name, cls, self.translator)
         arg_stmts, arg_vals, arg_types = self.translate_args(
             target_method, node.args, node.keywords, node, ctx, implicit_receiver=False)
-        call = self.get_method_call(bytes_class, method_name, arg_vals, arg_types, [res_var.ref()], node, ctx)
+        call = self.get_method_call(cls, method_name, arg_vals, arg_types, [res_var.ref()], node, ctx)
         return arg_stmts + call, res_var.ref(node, ctx)
 
     def _translate_builtin_func(self, node: ast.Call,
@@ -722,10 +685,8 @@ class CallTranslator(CommonTranslator):
             return self._translate_type_func(node, ctx)
         elif func_name == 'cast':
             return self._translate_cast_func(node, ctx)
-        elif func_name == 'bytearray':
-            return self._translate_bytearray(node, ctx)
-        elif func_name == 'bytes':
-            return self._translate_bytes(node, ctx)
+        elif func_name in (BYTES_TYPE, BYTEARRAY_TYPE):
+            return self._translate_byte_constructor(node, ctx)
         else:
             raise UnsupportedException(node, f'unsupported built-in function: {func_name}')
 

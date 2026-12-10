@@ -65,6 +65,11 @@
             "type": null,
             "MustTerminate": true
         },
+        "clear": {
+            "args": ["list"],
+            "type": null,
+            "MustTerminate": true
+        },
         "copy": {
             "args": ["list"],
             "type": "list",
@@ -724,8 +729,12 @@
             "type": "__prim__bool"
         },
         "__add__": {
-            "args": ["bytes", "bytes"],
+            "args": ["bytes", "object"],
             "type": "bytes"
+        },
+        "__contains__": {
+            "args": ["bytes", "int"],
+            "type": "__prim__bool"
         },
         "__mul__": {
             "args": ["bytes", "__prim__int"],
@@ -776,6 +785,11 @@
             "type": null,
             "MustTerminate": true
         },
+        "__initFromBytes__": {
+            "args": ["bytes"],
+            "type": null,
+            "MustTerminate": true
+        },
         "__initFromBytearray__": {
             "args": ["bytearray"],
             "type": null,
@@ -787,11 +801,26 @@
             "MustTerminate": true
         },
         "extend": {
-            "args": ["bytearray", "bytearray"],
+            "args": ["bytearray", "object"],
             "type": null,
             "MustTerminate": true
         },
+        "__iadd__": {
+            "args": ["bytearray", "object"],
+            "type": "bytearray",
+            "MustTerminate": true
+        },
+        "__add__": {
+            "args": ["bytearray", "object"],
+            "type": "bytearray",
+            "MustTerminate": true
+        },
         "reverse": {
+            "args": ["bytearray"],
+            "type": null,
+            "MustTerminate": true
+        },
+        "clear": {
             "args": ["bytearray"],
             "type": null,
             "MustTerminate": true

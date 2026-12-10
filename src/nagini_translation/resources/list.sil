@@ -134,6 +134,12 @@ method list_reverse(self: Ref) returns ()
     ensures |self.list_acc| == |old(self.list_acc)|
     ensures forall i: Int :: {self.list_acc[i]} ((i >= 0 && i < |self.list_acc|) ==> (self.list_acc[i] == old(self.list_acc)[|self.list_acc| - 1 - i]))
 
+method list_clear(self: Ref) returns ()
+    requires issubtype(typeof(self), list(list_arg(typeof(self), 0)))
+    requires acc(self.list_acc)
+    ensures acc(self.list_acc)
+    ensures self.list_acc == Seq[Ref]()
+
 method list_copy(self: Ref) returns (res: Ref)
     requires issubtype(typeof(self), list(list_arg(typeof(self), 0)))
     requires acc(self.list_acc, 1/100)

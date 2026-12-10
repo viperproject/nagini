@@ -19,6 +19,13 @@ def sum_sorted_test() -> None:
     Assert(False)
 
 
+def sum_bool_test() -> None:
+    l: List[int] = [True, 2]
+    Assert(sum(l) == 3)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    Assert(False)
+
+
 def sum_test(l1: List[int], l2: List[int]) -> None:
     Requires(list_pred(l1) and list_pred(l2))
     s3 = sum(l1) + sum(l2)

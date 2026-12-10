@@ -213,6 +213,15 @@ def test_copy() -> None:
     assert mylist2[1] is super3
 
 
+def test_clear() -> None:
+    mylist = [Super()]
+    mylist.clear()
+    assert len(mylist) == 0
+    mylist.append(Super())
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert len(mylist) == 0
+
+
 def test_remove() -> None:
     super1 = Super()
     super2 = Super()
