@@ -185,6 +185,11 @@ class Analyzer(ast.NodeVisitor):
             # This is a module that corresponds to a directory, so it has no
             # contents of its own.
             return
+        if os.path.isdir(abs_path):
+            # A namespace package, which has no source: a module without
+            # statements.
+            self.modules[abs_path].node = ast.Module(body=[], type_ignores=[])
+            return
         with tokenize.open(abs_path) as file:
             text = file.read()
         try:
