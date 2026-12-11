@@ -570,6 +570,10 @@
             "args": ["str"],
             "type": "__prim__int"
         },
+        "__sil_seq__": {
+            "args": ["str"],
+            "type": "__prim__Seq"
+        },
         "__bool__": {
             "args": ["str"],
             "type": "__prim__bool"
@@ -673,6 +677,11 @@
         }
     },
     "methods": {
+        "__iter__": {
+            "args": ["str"],
+            "type": "Iterator",
+            "MustTerminate": true
+        },
         "split": {
             "args": ["str", "str"],
             "type": "list",

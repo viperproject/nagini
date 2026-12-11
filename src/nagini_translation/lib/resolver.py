@@ -62,6 +62,7 @@ from nagini_translation.lib.util import (
     member_access,
     pow_operation,
     span,
+    UNKNOWN_ELEMENT_TYPE,
     UnsupportedException,
 )
 from typing import Callable, List, Optional, Tuple, Union
@@ -547,7 +548,7 @@ def _get_call_type(node: ast.Call, module: PythonModule,
         int_type = module.global_module.classes[INT_TYPE]
         tuple_type = module.global_module.classes[TUPLE_TYPE]
         arg_type = get_type(node.args[0], containers, container)
-        iterable_type = _get_iteration_type(arg_type, module, node)
+        iterable_type = get_iteration_type(arg_type, module, node)
         return GenericType(list_type, [GenericType(tuple_type,
                                                    [int_type, iterable_type])])
     if isinstance(node.func, ast.Name):
@@ -576,19 +577,19 @@ def _get_call_type(node: ast.Call, module: PythonModule,
             elif node.func.id == 'ToSeq':
                 arg_type = get_type(node.args[0], containers, container)
                 seq_class = module.global_module.classes[PSEQ_TYPE]
-                content_type = _get_iteration_type(arg_type, module, node)
+                content_type = get_iteration_type(arg_type, module, node)
                 return GenericType(seq_class, [content_type])
             elif node.func.id == 'ToByteSeq':
                 return module.global_module.classes[PBYTESEQ_TYPE]
             elif node.func.id == 'ToSet':
                 arg_type = get_type(node.args[0], containers, container)
                 set_class = module.global_module.classes[PSET_TYPE]
-                content_type = _get_iteration_type(arg_type, module, node)
+                content_type = get_iteration_type(arg_type, module, node)
                 return GenericType(set_class, [content_type])
             elif node.func.id == 'ToMS':
                 arg_type = get_type(node.args[0], containers, container)
                 ms_class = module.global_module.classes[PMSET_TYPE]
-                content_type = _get_iteration_type(arg_type, module, node)
+                content_type = get_iteration_type(arg_type, module, node)
                 return GenericType(ms_class, [content_type])
             elif node.func.id == 'Previous':
                 arg_type = get_type(node.args[0], containers, container)
@@ -749,14 +750,14 @@ def get_subscript_type(node: ast.Subscript, module: PythonModule,
         # The subscripted expression refers to something unknown in the given
         # context (see _do_get_type).
         return None
-    def element_type(value: PythonType) -> PythonType:
+    def subscript_type(value: PythonType) -> PythonType:
         if isinstance(node.slice, ast.Slice) and value.name == TUPLE_TYPE:
             # The type of a tuple slice is the one of the variable it is assigned to.
             tuple_type = assigned_type(node, TUPLE_TYPE, containers, container)
             if tuple_type:
                 return tuple_type
-        return _element_type(value, module, node)
-    return _per_case([value_type], element_type)
+        return _case_subscript_type(value, module, node)
+    return _per_case([value_type], subscript_type)
 
 
 def assigned_type(node: ast.expr, expected: str, containers: List[ContainerInterface],
@@ -778,63 +779,86 @@ def assigned_type(node: ast.expr, expected: str, containers: List[ContainerInter
 
 
 def _get_subscript_type(value_type: PythonType, module: PythonModule,
-                        node: ast.AST) -> PythonType:
-    """The type of an element of a value of type ``value_type``, as ``node`` reads it."""
-    return _per_case([value_type], lambda value: _element_type(value, module, node))
+                        node: ast.Subscript) -> PythonType:
+    """The type of ``node``, a subscript of a value of type ``value_type``."""
+    return _per_case([value_type], lambda value: _case_subscript_type(value, module, node))
+
+
+def _case_subscript_type(value_type: PythonType, module: PythonModule,
+                         node: ast.Subscript) -> PythonType:
+    if isinstance(value_type, TypeVar):
+        return _case_subscript_type(value_type.bound, module, node)
+    if value_type.name == TUPLE_TYPE:
+        if isinstance(node.slice, ast.Slice):
+            raise UnsupportedException(node, 'tuple slicing')
+        args = value_type.type_args
+        index = None
+        if (isinstance(node.slice, ast.UnaryOp) and
+                isinstance(node.slice.op, ast.USub) and
+                isNum(node.slice.operand)):
+            index = -node.slice.operand.value
+        elif isNum(node.slice):
+            index = node.slice.value
+        if index is not None and -len(args) <= index < len(args):
+            return args[index]
+    elif isinstance(node.slice, ast.Slice):
+        return value_type
+    return _element_type(value_type, module, node)
 
 
 def _element_type(value_type: PythonType, module: PythonModule,
                   node: ast.AST) -> PythonType:
+    """
+    The type of an element of a value of type ``value_type`` at an index not
+    known; ``node`` is the position for errors.
+    """
     if isinstance(value_type, TypeVar):
         return _element_type(value_type.bound, module, node)
     if value_type.name == TUPLE_TYPE:
         args = value_type.type_args
-        if isinstance(node, ast.Subscript):
-            if isinstance(node.slice, ast.Slice):
-                raise UnsupportedException(node, 'tuple slicing')
-            index = None
-            if (isinstance(node.slice, ast.UnaryOp) and
-                    isinstance(node.slice.op, ast.USub) and
-                    isNum(node.slice.operand)):
-                index = -node.slice.operand.value
-            elif isNum(node.slice):
-                index = node.slice.value
-            if index is not None and -len(args) <= index < len(args):
-                return args[index]
         if not args:
             # Tuple[()] has no elements, so no element type is ever observed.
             return module.global_module.classes[OBJECT_TYPE]
-        # At an index not known, as mypy has it: the union of the element types
-        # that are not subtypes of another one.
+        # As mypy has it: the union of the element types that are not subtypes
+        # of another one.
         return union_of([arg for arg in args
                          if not any(arg.issubtype(other) and not other.issubtype(arg)
                                     for other in args)])
-    elif isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
-        return value_type
     elif value_type.name == LIST_TYPE:
-        return value_type.type_args[0]
+        return _type_arg(value_type, 0, node)
     elif value_type.name == SET_TYPE:
-        return value_type.type_args[0]
+        return _type_arg(value_type, 0, node)
     elif value_type.name in (DICT_TYPE, 'defaultdict', 'ExpiringDict'):
         # FIXME: This is very unfortunate, but right now we cannot handle this
         # generically, so we have to hard code these two cases for the moment.
-        return value_type.type_args[1]
+        return _type_arg(value_type, 1, node)
     elif value_type.name in (RANGE_TYPE, BYTES_TYPE, BYTEARRAY_TYPE, PBYTESEQ_TYPE):
         return module.global_module.classes[INT_TYPE]
     elif value_type.name == PSEQ_TYPE:
-        return value_type.type_args[0]
+        return _type_arg(value_type, 0, node)
     elif value_type.name == PSET_TYPE:
-        return value_type.type_args[0]
+        return _type_arg(value_type, 0, node)
     elif value_type.name == PMSET_TYPE:
-        return value_type.type_args[0]
+        return _type_arg(value_type, 0, node)
     elif value_type.get_func_or_method('__getitem__'):
         return member_type(value_type.get_func_or_method('__getitem__'), value_type, node)
     else:
         raise UnsupportedException(node)
 
 
-def _get_iteration_type(value_type: PythonType, module: PythonModule,
-                        node: ast.AST) -> PythonType:
+def _type_arg(value_type: PythonType, index: int, node: ast.AST) -> PythonType:
+    """
+    The type argument of ``value_type`` at ``index``, which a generic class named
+    without its arguments, such as the ``list`` a builtin is declared to return,
+    does not have.
+    """
+    if not isinstance(value_type, GenericType):
+        raise UnsupportedException(node, UNKNOWN_ELEMENT_TYPE)
+    return value_type.type_args[index]
+
+
+def get_iteration_type(value_type: PythonType, module: PythonModule,
+                       node: ast.AST) -> PythonType:
     """The type of an element iteration over a value of type ``value_type`` gives."""
     def iteration_type(value_type: PythonType) -> PythonType:
         if isinstance(value_type, TypeVar):
@@ -842,7 +866,7 @@ def _get_iteration_type(value_type: PythonType, module: PythonModule,
         if value_type.name in (DICT_TYPE, 'defaultdict', 'ExpiringDict'):
             # FIXME: This is very unfortunate, but right now we cannot handle this
             # generically, so we have to hard code these two cases for the moment.
-            return value_type.type_args[0]
+            return _type_arg(value_type, 0, node)
         return _element_type(value_type, module, node)
     return _per_case([value_type], iteration_type)
 

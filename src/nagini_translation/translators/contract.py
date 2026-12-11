@@ -16,7 +16,6 @@ from nagini_translation.lib.constants import (
     GET_ARG_FUNC,
     GET_OLD_FUNC,
     GLOBAL_VAR_FIELD,
-    INT_TYPE,
     FLOAT_TYPE,
     JOINABLE_FUNC,
     METHOD_ID_DOMAIN,
@@ -25,7 +24,6 @@ from nagini_translation.lib.constants import (
     PSEQ_TYPE,
     PBYTESEQ_TYPE,
     PSET_TYPE,
-    RANGE_TYPE,
     SET_TYPE,
     DICT_TYPE,
     BYTEARRAY_TYPE,
@@ -727,10 +725,7 @@ class ContractTranslator(CommonTranslator):
         # iterable (which gives no information about order for unordered types).
         seq_call, _ = self.get_sequence(coll_type, arg, None, node, ctx)
         ms_class = ctx.module.global_module.classes[PMSET_TYPE]
-        if coll_type.name == RANGE_TYPE:
-            type_arg = ctx.module.global_module.classes[INT_TYPE]
-        else:
-            type_arg = coll_type.type_args[0]
+        type_arg = self.get_type(node, ctx).type_args[0]
         pos = self.to_position(node, ctx)
         info = self.no_info(ctx)
         typ = self.translate_type(type_arg, ctx)
@@ -758,10 +753,7 @@ class ContractTranslator(CommonTranslator):
         # iterable (which gives no information about order for unordered types).
         seq_call, _ = self.get_sequence(coll_type, arg, None, node, ctx)
         seq_class = ctx.module.global_module.classes[PSEQ_TYPE]
-        if coll_type.name == RANGE_TYPE or coll_type.name == BYTEARRAY_TYPE:
-            type_arg = ctx.module.global_module.classes[INT_TYPE]
-        else:
-            type_arg = coll_type.type_args[0]
+        type_arg = self.get_type(node, ctx).type_args[0]
         position = self.to_position(node, ctx)
         type_lit = self.type_factory.translate_type_literal(type_arg, position,
                                                             ctx)

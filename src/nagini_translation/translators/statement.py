@@ -17,7 +17,6 @@ from nagini_translation.lib.constants import (
     IGNORED_IMPORTS,
     IGNORED_MODULE_NAMES,
     NATIVE_MODULES,
-    INT_TYPE,
     LIST_TYPE,
     MAY_SET_PRED,
     NAME_QUANTIFIER_VAR,
@@ -27,6 +26,7 @@ from nagini_translation.lib.constants import (
     PRIMITIVES,
     RANGE_TYPE,
     SET_TYPE,
+    STRING_TYPE,
     TUPLE_TYPE,
     INPLACE_OPERATOR_FUNCTIONS,
 )
@@ -62,10 +62,9 @@ from nagini_translation.lib.util import (
     isEllipsis,
     isStr,
     pprint,
-    UNKNOWN_ELEMENT_TYPE,
     UnsupportedException,
 )
-from nagini_translation.lib.resolver import operator_method
+from nagini_translation.lib.resolver import get_iteration_type, operator_method
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
 from nagini_translation.lib.errors import rules
@@ -626,10 +625,11 @@ class StatementTranslator(CommonTranslator):
                                                          frac_perm_120, pos,
                                                          info)
             invariant.append(field_pred)
-        elif iterable_type.name in (RANGE_TYPE, BYTES_TYPE):
+        elif iterable_type.name in (RANGE_TYPE, BYTES_TYPE, STRING_TYPE):
             pass
         else:
-            raise UnsupportedException(node, 'for loop over unsupported iterable type')
+            raise UnsupportedException(node, 'for loop over {}'.format(
+                type_text(iterable_type)))
 
         list_acc_field = self.viper.Field('list_acc', seq_ref, pos, info)
         iter_acc = self.viper.FieldAccess(iter_var.ref(), list_acc_field, pos,
@@ -864,15 +864,7 @@ class StatementTranslator(CommonTranslator):
         iterable_stmt.append(iterable_assign)
         iter_var, iter_assign = self._get_iterator(iterable, iterable_type,
                                                    node, ctx)
-        # Find type of the collection content we're iterating over.
-        if iterable_type.name in (LIST_TYPE, DICT_TYPE, SET_TYPE):
-            if not hasattr(iterable_type, 'type_args'):
-                raise UnsupportedException(node.iter, UNKNOWN_ELEMENT_TYPE)
-            target_type = iterable_type.type_args[0]
-        elif iterable_type.name in (RANGE_TYPE, BYTES_TYPE, BYTEARRAY_TYPE):
-            target_type = ctx.module.global_module.classes[INT_TYPE]
-        else:
-            raise UnsupportedException(node, 'unknown.iterable')
+        target_type = get_iteration_type(iterable_type, ctx.module, node.iter)
 
         # Create artificial new variable to store current iteration content.
         target_var = ctx.current_function.create_variable('loop_target',

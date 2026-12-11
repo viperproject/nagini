@@ -23,6 +23,31 @@ function str___create__(len: Int, value: Seq[Int]) : Ref
 	ensures str___val__(result) == value
 	ensures typeof(result) == str()
 
+// The string of length one with the given character: equal characters are one
+// object, which CPython guarantees only below 256.
+function str___char__(code: Int): Ref
+    decreases _
+    ensures typeof(result) == str()
+    ensures str___val__(result) == Seq(code)
+
+// The characters of the string.
+function str___sil_seq__(self: Ref): Seq[Ref]
+    decreases _
+    requires issubtype(typeof(self), str())
+    ensures |result| == str___len__(self)
+    ensures forall i: Int :: { result[i] } 0 <= i && i < |result| ==>
+        result[i] == str___char__(str___val__(self)[i])
+
+method str___iter__(self: Ref) returns (_res: Ref)
+    requires issubtype(typeof(self), str())
+    ensures _res != self
+    ensures acc(_res.list_acc, 1 / 20)
+    ensures _res.list_acc == str___sil_seq__(self)
+    ensures acc(_res.__container, write) && (_res.__container == self)
+    ensures acc(_res.__iter_index, write) && (_res.__iter_index == 0)
+    ensures acc(_res.__previous, write) && _res.__previous == Seq[Ref]()
+    ensures issubtype(typeof(_res), Iterator(str()))
+
 function str___bool__(self: Ref) : Bool
     decreases _
     requires self != null ==> issubtype(typeof(self), str())
@@ -51,6 +76,7 @@ function str___getitem__(self: Ref, index: Int): Ref
     ensures typeof(result) == str()
     ensures index >= 0 ==> str___val__(result) == Seq(str___val__(self)[index])
     ensures index < 0 ==> str___val__(result) == Seq(str___val__(self)[str___len__(self) + index])
+    ensures result == str___sil_seq__(self)[index >= 0 ? index : str___len__(self) + index]
 
 // A bound outside the string is cut to fit, as Python does: taking and dropping are total on sequences.
 function str___getitem_slice__(self: Ref, index: Ref): Ref
@@ -65,9 +91,9 @@ function str___contains__(self: Ref, item: Ref): Bool
     decreases _
     requires issubtype(typeof(self), str())
     requires issubtype(typeof(item), str())
-{
-    str___occurs__(str___val__(item), str___val__(self))
-}
+    ensures result == str___occurs__(str___val__(item), str___val__(self))
+    ensures str___len__(item) == 1 ==> (result == (exists i: Int :: { str___sil_seq__(self)[i] }
+        0 <= i && i < str___len__(self) && str___val__(str___sil_seq__(self)[i]) == str___val__(item)))
 
 // Whether sub occurs in s as a contiguous subsequence.
 function str___occurs__(sub: Seq[Int], s: Seq[Int]): Bool
