@@ -31,7 +31,8 @@ BUILTINS = ['cast',
             'list',
             'enumerate',
             'bytearray',
-            'bytes']
+            'bytes',
+            'pow']
 
 EXTENDABLE_BUILTINS = [
     'object',

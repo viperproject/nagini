@@ -238,6 +238,20 @@ def get_func_name(stmt: ast.AST) -> Optional[str]:
         raise UnsupportedException(stmt)
 
 
+def pow_operation(call: ast.Call) -> ast.BinOp:
+    """
+    What the builtin pow(b, e) or pow(b, e, m) computes, b ** e or (b ** e) % m,
+    at the position of the call.
+    """
+    if call.keywords or len(call.args) not in (2, 3):
+        raise UnsupportedException(call, 'pow() with keyword arguments or with other than '
+                                         'two or three arguments')
+    operation = ast.copy_location(ast.BinOp(call.args[0], ast.Pow(), call.args[1]), call)
+    if len(call.args) == 3:
+        operation = ast.copy_location(ast.BinOp(operation, ast.Mod(), call.args[2]), call)
+    return operation
+
+
 def get_column(node: ast.AST) -> Optional[int]:
     return node.col_offset if hasattr(node, 'col_offset') else None
 

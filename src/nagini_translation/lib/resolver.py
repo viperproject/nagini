@@ -60,6 +60,7 @@ from nagini_translation.lib.util import (
     isNum,
     isStr,
     member_access,
+    pow_operation,
     span,
     UnsupportedException,
 )
@@ -91,6 +92,18 @@ def lookup_scopes(ctx: 'Context') -> Tuple[List[ContainerInterface], PythonNode]
     return [ctx] + classes + own, container
 
 
+def resolves_to_builtin(name: ast.AST, types: 'TypeInfo') -> Optional[bool]:
+    """
+    Whether mypy, which follows Python's scopes, resolved ``name`` to a builtin;
+    None if it has no record of the name, e.g. the callee of typing.cast or a
+    name Nagini made.
+    """
+    position = span(name)
+    file = getattr(name, 'file', None)
+    fullname = types.name_fullname(file, position) if file and position else None
+    return None if fullname is None else fullname.startswith('builtins.')
+
+
 def get_target(node: ast.AST,
                containers: List[ContainerInterface],
                container: PythonNode, type: bool = False) -> Optional[PythonNode]:
@@ -102,7 +115,12 @@ def get_target(node: ast.AST,
     If the ``type`` parameter is set, will also consider string literals as potential
     references.
     """
+    module = next((cont for cont in containers if isinstance(cont, PythonModule)), None)
     if isinstance(node, ast.Name):
+        if module and resolves_to_builtin(node, module.types):
+            # Nagini's scopes hold names that Python's do not, such as a
+            # class's in its methods.
+            containers = [module.global_module]
         return find_entry(node.id, True, containers)
     elif type and isStr(node):
         result = find_entry(node.value, True, containers)
@@ -120,8 +138,6 @@ def get_target(node: ast.AST,
         # For calls, we return the type of the result of the call
         if isinstance(node.func, ast.Call):
             if get_func_name(node.func) == 'IOExists':
-                module = next(cont for cont in containers
-                              if isinstance(cont, PythonModule))
                 return module.global_module.classes[BOOL_TYPE]
         func_name = get_func_name(node)
         if (container and func_name == 'Result' and
@@ -130,11 +146,12 @@ def get_target(node: ast.AST,
             # method's return type here, but now that types are ordinary
             # objects that would make Result() translate to a type literal.
             return None
-        elif (container and func_name == 'super' and
-                  isinstance(container, PythonMethod)):
+        builtin = not module or resolves_to_builtin(node.func, module.types) is not False
+        if (container and func_name == 'super' and builtin and
+                isinstance(container, PythonMethod)):
             # Return the type of the current method's superclass
             return container.cls.superclass
-        elif func_name == 'cast':
+        elif func_name == 'cast' and builtin:
             return None
         func_target = get_target(node.func, containers, container)
         if isinstance(func_target, PythonType):
@@ -508,12 +525,10 @@ def _get_call_type(node: ast.Call, module: PythonModule,
             return container.cls.superclass
         else:
             raise InvalidProgramException(node, 'invalid.super.call')
-    if func_name == 'len':
+    if func_name in ('len', 'id'):
         return module.global_module.classes[INT_TYPE]
-    if func_name == 'id':
-        # A user-defined function named 'id' shadows the builtin.
-        if get_target(node.func, containers, container) is None:
-            return module.global_module.classes[INT_TYPE]
+    if func_name == 'pow' and isinstance(node.func, ast.Name):
+        return get_type(pow_operation(node), containers, container)
     if func_name in ('token', 'ctoken', 'MustTerminate', 'MustRelease'):
         return module.global_module.classes[BOOL_TYPE]
     if func_name == PSEQ_TYPE:

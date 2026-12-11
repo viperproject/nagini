@@ -65,6 +65,7 @@ from nagini_translation.lib.resolver import (
     _get_subscript_type,
     get_target as do_get_target,
     member_type,
+    resolves_to_builtin,
 )
 from nagini_translation.lib.typedefs import Expr
 from nagini_translation.lib.typeinfo import TypeInfo
@@ -2095,14 +2096,15 @@ class Analyzer(ast.NodeVisitor):
             return self.convert_type(type, node)
         elif (isinstance(node, ast.Call) and
               isinstance(node.func, ast.Name)):
+            builtin = resolves_to_builtin(node.func, self.types) is not False
             if node.func.id in CONTRACT_FUNCS:
                 if node.func.id == 'Result':
                     return self.current_function.type
                 else:
                     raise UnsupportedException(node)
-            elif node.func.id == 'cast':
+            elif node.func.id == 'cast' and builtin:
                 return self.find_or_create_target_class(node.args[0])
-            elif node.func.id == 'super':
+            elif node.func.id == 'super' and builtin:
                 return self.current_class.superclass
             elif self.expr_type(node) is not None:
                 return self.expr_type(node)

@@ -13,7 +13,8 @@ import tokenize
 
 from mypy.build import BuildSource
 from mypy.checkexpr import has_any_type
-from mypy.plugin import Plugin
+from mypy.plugin import MethodContext, Plugin
+from mypy.subtypes import is_subtype
 from mypy.type_visitor import TypeQuery
 from mypy.typeops import get_type_vars
 from mypy.typevars import fill_typevars_with_any
@@ -56,8 +57,9 @@ MESSAGE = re.compile(
 
 class ContractPlugin(Plugin):
     """
-    Gives Result() the return type of the function whose contract it is in
-    and RaisedException() the exception type of the Exsures it is in.
+    Gives Result() the return type of the function whose contract it is in,
+    RaisedException() the exception type of the Exsures it is in, and a power
+    of ints the type int.
     """
 
     CONTRACTS = 'nagini_contracts.contracts.'
@@ -77,7 +79,26 @@ class ContractPlugin(Plugin):
             self.CONTRACTS + 'Result': self._result_type,
             self.CONTRACTS + 'RaisedException': self._raised_type,
             self.CONTRACTS + 'Exsures': self._leave_exsures,
+            'builtins.pow': self._power_type,
         }.get(fullname)
+
+    def get_method_hook(self, fullname: str):
+        # mypy names the method after the receiver's class, an int subclass's too.
+        if fullname.endswith('.__pow__'):
+            return self._power_type
+        return None
+
+    def _power_type(self, ctx) -> mypy.types.Type:
+        # mypy has Any for an exponent that may be negative, which makes a
+        # float; Nagini requires it not to be, so the power is an int.
+        int_type = ctx.api.named_generic_type('builtins.int', [])
+        operands = [ctx.type] if isinstance(ctx, MethodContext) else []
+        operands += [arg for args in ctx.arg_types for arg in args]
+        if (isinstance(mypy.types.get_proper_type(ctx.default_return_type), mypy.types.AnyType) and
+                all(is_subtype(operand, int_type) and not has_any_type(operand)
+                    for operand in operands)):
+            return int_type
+        return ctx.default_return_type
 
     def _result_type(self, ctx) -> mypy.types.Type:
         function = next((scope for scope in reversed(ctx.api.scope.stack)
@@ -145,6 +166,8 @@ class TypeVisitor(TraverserVisitor):
         self.ghost_names = {}
         self.type_map = type_map
         self.expr_types = {}
+        # The span of a name -> the fullname of what mypy resolved it to.
+        self.name_fullnames = {}
         self.path = path
         self.ignored_lines = ignored_lines
         self.type_aliases = {}
@@ -236,6 +259,9 @@ class TypeVisitor(TraverserVisitor):
             super().visit_assignment_stmt(node)
 
     def visit_name_expr(self, node: mypy.nodes.NameExpr):
+        span = self.span(node)
+        if node.fullname and span is not None:
+            self.name_fullnames[span] = node.fullname
         is_alias = False
         if node.name == '_':
             return
@@ -533,6 +559,7 @@ class TypeInfo:
         self.all_types = {}
         self.alt_types = {}
         self.expr_types = {}
+        self.name_fullnames = {}
         self.files = {}
         self.sources = {}
         self.type_aliases = {}
@@ -723,6 +750,9 @@ class TypeInfo:
             self.alt_types.update(visitor.alt_types)
             for span, expr_type in visitor.expr_types.items():
                 self.expr_types[(name,) + span] = expr_type
+            path = os.path.abspath(file.path)
+            for span, fullname in visitor.name_fullnames.items():
+                self.name_fullnames[(path,) + span] = fullname
             self.type_aliases.update(visitor.type_aliases)
             self.type_vars.update(visitor.type_vars)
             self.ghost_names.update(visitor.ghost_names)
@@ -758,6 +788,13 @@ class TypeInfo:
                 return self.get_type(prefix[:len(prefix) - 1], name)
         else:
             return result, alts
+
+    def name_fullname(self, file: str, span: Tuple[int, int, int, int]) -> Optional[str]:
+        """
+        The fullname of what mypy resolved the name with the given span
+        (util.span) in the given file to, if it recorded one.
+        """
+        return self.name_fullnames.get((file,) + span)
 
     def get_expr_type(self, module: str, span: Tuple[int, int, int, int]):
         """

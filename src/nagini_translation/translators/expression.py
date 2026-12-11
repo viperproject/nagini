@@ -1326,9 +1326,9 @@ class ExpressionTranslator(CommonTranslator):
                            right_type: PythonType, node: ast.AST,
                            ctx: Context) -> StmtsAndExpr:
         """
-        Translates the invocation of the binary operator of 'node' on the
-        given two arguments, either to a primitive Silver operation or to a
-        function or method call.
+        Translates the invocation of the binary operator of 'node', a BinOp or
+        an AugAssign, on the given two arguments, either to a primitive Silver
+        operation or to a function or method call.
         """
         position = self.to_position(node, ctx)
         stmt = []
@@ -1349,8 +1349,9 @@ class ExpressionTranslator(CommonTranslator):
         else:
             func_name = LEFT_OPERATOR_FUNCTIONS[type(node.op)]
             receiver, args, arg_types = left_type, [left, right], [left_type, right_type]
+            right_node = node.right if isinstance(node, ast.BinOp) else node.value
             if (isinstance(node.op, ast.Pow) and left_type.python_class.name == INT_TYPE and
-                    isinstance(node.right, ast.Constant) and isinstance(node.right.value, int)):
+                    isinstance(right_node, ast.Constant) and isinstance(right_node.value, int)):
                 func_name = "__pow_unrolled__"
         call_stmt, call = self.get_func_or_method_call(receiver, func_name, args, arg_types,
                                                        node, ctx)

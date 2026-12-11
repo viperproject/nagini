@@ -48,7 +48,7 @@ from nagini_translation.lib.constants import (
     TYPE_TYPE,
 )
 from nagini_translation.lib.errors import rules
-from nagini_translation.lib.resolver import assigned_type, lookup_scopes
+from nagini_translation.lib.resolver import assigned_type, lookup_scopes, resolves_to_builtin
 from nagini_translation.lib.program_nodes import (
     Exit,
     GenericType,
@@ -78,6 +78,7 @@ from nagini_translation.lib.util import (
     InvalidProgramException,
     OldExpressionCollector,
     OldExpressionTransformer,
+    pow_operation,
     pprint,
     isStr,
     unmodeled_builtin_exception,
@@ -646,6 +647,18 @@ class CallTranslator(CommonTranslator):
         call = self.get_method_call(cls, method_name, arg_vals, arg_types, [res_var.ref()], node, ctx)
         return arg_stmts + call, res_var.ref(node, ctx)
 
+    def _translate_pow(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
+        """
+        Translates pow() as the operation it computes, which with a modulus is
+        (b ** e) % m only for ints.
+        """
+        operation = pow_operation(node)
+        int_class = ctx.module.global_module.classes[INT_TYPE]
+        if len(node.args) == 3 and not all(self.get_type(arg, ctx).issubtype(int_class)
+                                           for arg in node.args):
+            raise UnsupportedException(node, 'pow() with a modulus of operands other than ints')
+        return self.translate_expr(operation, ctx)
+
     def _translate_builtin_func(self, node: ast.Call,
                                 ctx: Context) -> StmtsAndExpr:
         """
@@ -687,6 +700,8 @@ class CallTranslator(CommonTranslator):
             return self._translate_cast_func(node, ctx)
         elif func_name in (BYTES_TYPE, BYTEARRAY_TYPE):
             return self._translate_byte_constructor(node, ctx)
+        elif func_name == 'pow':
+            return self._translate_pow(node, ctx)
         else:
             raise UnsupportedException(node, f'unsupported built-in function: {func_name}')
 
@@ -1234,9 +1249,6 @@ class CallTranslator(CommonTranslator):
                     node, 'builtin exceptions ({}) can only be '
                           'constructed in a raise statement, Exsures, or '
                           'except clause.'.format(node.func.id))
-            if func_name == 'pow' and len(node.args) == 3:
-                raise UnsupportedException(
-                    node, 'the 3-argument form of pow() is not modeled.')
             msg = ("Unsupported builtin function '{}'".format(func_name)
                    if func_name else 'Unsupported builtin function')
             if ctx.actual_function.method_type == MethodType.class_method:
@@ -1399,8 +1411,8 @@ class CallTranslator(CommonTranslator):
             elif func_name in OBLIGATION_CONTRACT_FUNCS:
                 return self.translate_obligation_contractfunc_call(node, ctx, impure)
             elif func_name in BUILTINS:
-                if func_name == 'id' and self.get_target(node.func, ctx) is not None:
-                    # A user-defined function named 'id' shadows the builtin.
+                if resolves_to_builtin(node.func, ctx.module.types) is False:
+                    # A definition of the program shadows the builtin.
                     return self.translate_normal_call_node(node, ctx, impure)
                 return self._translate_builtin_func(node, ctx)
             elif func_name == "Thread":
