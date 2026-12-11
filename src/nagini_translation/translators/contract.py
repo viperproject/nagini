@@ -249,6 +249,7 @@ class ContractTranslator(CommonTranslator):
         field = self.get_target(node.args[0], ctx)
         if not isinstance(field, PythonField):
             raise InvalidProgramException(node, 'invalid.acc')
+        self._check_heap_field(field, node, 'invalid.acc')
         stmt, field_acc = self.translate_expr(node.args[0], ctx)
         if stmt:
             raise InvalidProgramException(node, 'purity.violated')
@@ -256,6 +257,14 @@ class ContractTranslator(CommonTranslator):
         pred = self._translate_acc_field(field_acc, field_type, perm,
                                          self.to_position(node, ctx), ctx)
         return [], pred
+
+    def _check_heap_field(self, field: PythonField, node: ast.AST, code: str) -> None:
+        """Rejects a permission to ``field`` if it is not on the heap."""
+        if field.cls.is_adt:
+            raise InvalidProgramException(
+                node, code, '{}.{} is a field of an ADT, which cannot change: reading it '
+                'needs no permission, and it cannot be set'.format(field.cls.name,
+                                                                   field.name))
 
     def translate_acc_global(self, node: ast.Call, perm: Expr,
                             ctx: Context) -> StmtsAndExpr:
@@ -312,6 +321,7 @@ class ContractTranslator(CommonTranslator):
                               lambda case: case.python_class.get_field(node.args[1].value))
         if not field:
             raise InvalidProgramException(node.args[1], 'invalid.may.set')
+        self._check_heap_field(field, node, 'invalid.may.set')
         may_set_pred = self.get_may_set_predicate(rec, field, ctx, pos)
         sil_field = self.viper.Field(field.sil_name, self.translate_type(field.type, ctx),
                                      pos, info)
@@ -343,6 +353,7 @@ class ContractTranslator(CommonTranslator):
                               lambda case: case.python_class.get_field(node.args[1].value))
         if not field:
             raise InvalidProgramException(node.args[1], 'invalid.may.create')
+        self._check_heap_field(field, node, 'invalid.may.create')
         return [], self.get_may_set_predicate(rec, field, ctx, pos)
 
     def translate_assert(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
