@@ -957,26 +957,11 @@ class CallTranslator(CommonTranslator):
             implicit_receiver = self._has_implicit_receiver_arg(node, ctx)
 
         if target.interface:
-            # For interface functions defined directly in silver, missing arguments
-            # are just set to null.
             if keywords:
                 raise UnsupportedException(node, desc='Keyword arguments in call to '
                                                       'builtin function: ' + target.name)
-            # The receiver of a method call is not among arg_nodes but fills the
-            # first declared parameter; count it, or extra arguments beyond the
-            # modeled arity are silently dropped downstream.
-            diff = target.nargs - len(unpacked_args) - (1 if implicit_receiver else 0)
-            if diff < 0:
-                modeled = target.nargs - (1 if implicit_receiver else 0)
-                raise UnsupportedException(
-                    node, 'call to builtin function {} with {} argument(s); '
-                          'Nagini models only {}.'.format(
-                              target.name, len(unpacked_args), modeled))
-            if diff > 0:
-                null = self.viper.NullLit(self.no_position(ctx), self.no_info(ctx))
-                unpacked_args += [null] * diff
-                unpacked_arg_types += [None] * diff
-            return arg_stmts, unpacked_args, unpacked_arg_types
+            return (arg_stmts, *self._interface_args(target, unpacked_args, unpacked_arg_types,
+                                                      implicit_receiver, node, ctx))
 
         nargs = target.nargs
         keys = list(target.args.keys())
@@ -1238,6 +1223,9 @@ class CallTranslator(CommonTranslator):
                 lambda: self.translate_normal_call_node(node, ctx, impure), ctx,
                 fix_receiver)
         target = self._get_call_target(node, ctx)
+        if (isinstance(target, PythonMethod) and target.interface and
+                target.interface_dict.get('folded') and not node.keywords):
+            return self._translate_folded_call(target, node, ctx, impure)
         arg_stmts, args, arg_types = self._translate_call_args(node, ctx)
         if not target:
             # Must be a function that exists (otherwise mypy would complain)
@@ -1259,6 +1247,46 @@ class CallTranslator(CommonTranslator):
                                                    arg_stmts, ctx)
         return self.translate_normal_call(target, arg_stmts, args, arg_types, node, ctx,
                                           impure)
+
+    def _interface_args(self, target: PythonMethod, args: List[Expr],
+                        arg_types: List[PythonType], implicit_receiver: bool,
+                        node: ast.AST, ctx: Context) -> Tuple[List[Expr], List[PythonType]]:
+        """
+        The arguments of a call of an interface function defined directly in
+        silver: those it lacks are null, and more than it models are an error.
+        """
+        # The receiver of a method call is not among the arguments but fills the
+        # first declared parameter; count it, or extra arguments beyond the
+        # modeled arity are silently dropped downstream.
+        diff = target.nargs - len(args) - (1 if implicit_receiver else 0)
+        if diff < 0:
+            modeled = target.nargs - (1 if implicit_receiver else 0)
+            raise UnsupportedException(
+                node, 'call to builtin function {} with {} argument(s); '
+                      'Nagini models only {}.'.format(target.name, len(args), modeled))
+        null = self.viper.NullLit(self.no_position(ctx), self.no_info(ctx))
+        return args + [null] * diff, arg_types + [None] * diff
+
+    def _translate_folded_call(self, target: PythonMethod, node: ast.Call,
+                               ctx: Context, impure: bool) -> StmtsAndExpr:
+        """
+        Translates a call without keywords of a function builtins.json marks as
+        `folded`, a binary global one whose call with more positional arguments,
+        after unpacking, is the left fold of it: f(a, b, c) is f(f(a, b), c).
+        """
+        implicit_receiver = self._has_implicit_receiver_arg(node, ctx)
+        stmts, args, arg_types = self.translate_args(None, node.args, [], node, ctx)
+        if len(args) <= target.nargs:
+            args, arg_types = self._interface_args(target, args, arg_types,
+                                                   implicit_receiver, node, ctx)
+            return self.translate_normal_call(target, stmts, args, arg_types, node, ctx, impure)
+        assert target.nargs == 2 and not implicit_receiver, target.name + ' is folded but not binary'
+        result, result_type = args[0], arg_types[0]
+        for arg, arg_type in zip(args[1:], arg_types[1:]):
+            stmts, result = self.translate_normal_call(target, stmts, [result, arg],
+                                                       [result_type, arg_type], node, ctx, impure)
+            result_type = target.type
+        return stmts, result
 
     def translate_normal_call(self, target: PythonMethod, arg_stmts: List[Stmt],
                               args: List[Expr], arg_types: List[PythonType],

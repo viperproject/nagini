@@ -1352,11 +1352,13 @@
     "functions": {
         "max": {
             "args": ["object", "object"],
-            "type": "__prim__int"
+            "type": "__prim__int",
+            "folded": true
         },
         "min": {
             "args": ["object", "object"],
-            "type": "__prim__int"
+            "type": "__prim__int",
+            "folded": true
         },
         "abs": {
             "args": ["__prim__int"],

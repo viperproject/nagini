@@ -507,6 +507,7 @@ function max(a: Ref, b: Ref): Int
     requires issubtype(typeof(a), list(int())) ==> acc(a.list_acc, 1/100) && list___len__(a) > 0
     ensures issubtype(typeof(a), int()) ==> result == ((int___unbox__(a) > int___unbox__(b)) ? int___unbox__(a) : int___unbox__(b))
     ensures issubtype(typeof(a), list(int())) ==> list___contains__(a, __prim__int___box__(result))
+    ensures issubtype(typeof(a), list(int())) ==> forall i: Int :: { a.list_acc[i] } 0 <= i && i < |a.list_acc| && issubtype(typeof(a.list_acc[i]), int()) ==> int___unbox__(a.list_acc[i]) <= result
 
 function min(a: Ref, b: Ref): Int
     decreases _
@@ -515,6 +516,7 @@ function min(a: Ref, b: Ref): Int
     requires issubtype(typeof(a), list(int())) ==>  acc(a.list_acc, 1/100) && list___len__(a) > 0
     ensures issubtype(typeof(a), int()) ==> result == ((int___unbox__(a) > int___unbox__(b)) ? int___unbox__(b) : int___unbox__(a))
     ensures issubtype(typeof(a), list(int())) ==> list___contains__(a, __prim__int___box__(result))
+    ensures issubtype(typeof(a), list(int())) ==> forall i: Int :: { a.list_acc[i] } 0 <= i && i < |a.list_acc| && issubtype(typeof(a.list_acc[i]), int()) ==> int___unbox__(a.list_acc[i]) >= result
 
 function abs(a: Int): Int
     decreases _
