@@ -37,6 +37,7 @@ from nagini_translation.lib.context import Context
 from nagini_translation.lib.program_nodes import (
     ContainerInterface,
     GenericType,
+    MethodType,
     OptionalType,
     PythonClass,
     PythonField,
@@ -305,7 +306,7 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
         if isinstance(target, PythonVarBase):
             return target.get_specific_type(node)
         if isinstance(target, (PythonMethod, PythonField)):
-            receiver = _receiver_type(node, containers, container)
+            receiver = _receiver_type(node, target, containers, container)
             return access_type(target, node, receiver, module)
         if isinstance(target, PythonIOOperation):
             return module.global_module.classes[BOOL_TYPE]
@@ -497,7 +498,7 @@ def _get_call_type(node: ast.Call, module: PythonModule,
         arg_type = get_type(node.args[0], containers, container)
         return GenericType(call_target, [arg_type])
     if isinstance(call_target, PythonMethod):
-        receiver = _receiver_type(node, containers, container)
+        receiver = _receiver_type(node, call_target, containers, container)
         if receiver is not None:
             return access_type(call_target, node, receiver, module)
     if (isinstance(call_target, PythonClass) and
@@ -688,16 +689,25 @@ def _unary_operator_type(node: ast.UnaryOp, operand_type: PythonType) -> PythonT
     return member_type(func, operand_type, node)
 
 
-def _receiver_type(node: ast.AST, containers: List[ContainerInterface],
+def _receiver_type(node: ast.AST, target: Union[PythonMethod, PythonField],
+                   containers: List[ContainerInterface],
                    container: PythonNode) -> Optional[PythonType]:
     """
-    The type of the receiver of the member access or call ``node``; None if it
-    has none, or a module.
+    The type of the receiver of ``node``, a member access or call of ``target``;
+    None if it has none, or a module. A method called through a class, as in
+    ``list.copy(xs)``, has its first argument as the receiver.
     """
     member = node.func if isinstance(node, ast.Call) else node
-    if (not isinstance(member, ast.Attribute) or
-            isinstance(get_target(member.value, containers, container), PythonModule)):
+    if not isinstance(member, ast.Attribute):
         return None
+    value = get_target(member.value, containers, container)
+    if isinstance(value, PythonModule):
+        return None
+    if (isinstance(value, (PythonClass, GenericType)) and
+            not isinstance(member.value, ast.Call) and isinstance(node, ast.Call) and
+            node.args and isinstance(target, PythonMethod) and
+            target.method_type is MethodType.normal):
+        return get_type(node.args[0], containers, container)
     return get_type(member.value, containers, container)
 
 
@@ -709,21 +719,15 @@ def member_type(member: Union[PythonMethod, PythonField], receiver: Optional[Pyt
     receiver's type gives the type variables of its class (Self included),
     and for those of a method's own their bounds.
     """
-    generic_type = member.generic_type if isinstance(member, PythonMethod) else -1
     type_args = receiver.get_bound_type_vars() if receiver is not None else {}
-    if generic_type == -2:
-        # A built-in method's new value of the receiver's type, its bound's for a
-        # type variable.
-        return receiver.bound if isinstance(receiver, TypeVar) else receiver
-    if generic_type >= 0:
-        # A built-in method's result of one of its class's type arguments.
-        type_var = list(member.cls.type_vars.values())[generic_type]
-        if type_var not in type_args:
-            raise UnsupportedException(
-                node, 'Unsupported reference to generic type without type arguments.')
-        return type_args[type_var]
     if member.type is None or not member.type.contains_type_var():
         return member.type
+    if (member.cls and member.cls.interface and
+            any(var not in type_args for var in member.cls.type_vars.values())):
+        # Nothing but a receiver's type arguments binds a built-in class's
+        # type variables.
+        raise UnsupportedException(
+            node, 'Unsupported reference to generic type without type arguments.')
     if isinstance(member, PythonMethod):
         type_args.update({var: var.bound for var in member.type_vars.values()})
     return member.type.substitute(type_args)
@@ -849,8 +853,7 @@ def _element_type(value_type: PythonType, module: PythonModule,
 def _type_arg(value_type: PythonType, index: int, node: ast.AST) -> PythonType:
     """
     The type argument of ``value_type`` at ``index``, which a generic class named
-    without its arguments, such as the ``list`` a builtin is declared to return,
-    does not have.
+    without its arguments does not have.
     """
     if not isinstance(value_type, GenericType):
         raise UnsupportedException(node, UNKNOWN_ELEMENT_TYPE)

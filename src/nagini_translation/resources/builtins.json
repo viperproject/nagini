@@ -72,7 +72,7 @@
         },
         "copy": {
             "args": ["list"],
-            "type": "list",
+            "type": ["list", [0]],
             "MustTerminate": true
         },
         "remove": {
@@ -82,8 +82,7 @@
         },
         "pop": {
             "args": ["list"],
-            "type": "object",
-            "generic_type": 0,
+            "type": 0,
             "MustTerminate": true
         },
         "__delitem__": {
@@ -104,23 +103,23 @@
         },
         "__iter__": {
             "args": ["list"],
-            "type": "Iterator",
+            "type": ["Iterator", [0]],
             "MustTerminate": true
         },
         "__getitem_slice__": {
             "args": ["list", "slice"],
-            "type": "list",
+            "type": ["list", [0]],
             "display_name": "__getitem__",
             "MustTerminate": true
         },
         "__add__": {
             "args": ["list", "list"],
-            "type": "list",
+            "type": ["list", [0]],
             "MustTerminate": true
         },
         "__mul__": {
             "args": ["list", "__prim__int"],
-            "type": "list",
+            "type": ["list", [0]],
             "MustTerminate": true
         }
     },
@@ -182,7 +181,7 @@
         },
         "__iter__": {
             "args": ["set"],
-            "type": "Iterator",
+            "type": ["Iterator", [0]],
             "MustTerminate": true
         }
     },
@@ -220,7 +219,7 @@
         },
         "keys": {
             "args": ["dict"],
-            "type": "set",
+            "type": ["set", [0]],
             "MustTerminate": true
         },
         "__setitem__": {
@@ -235,18 +234,17 @@
         },
         "pop": {
             "args": ["dict", "object"],
-            "type": "object",
-            "generic_type": 1,
+            "type": 1,
             "MustTerminate": true
         },
         "__iter__": {
             "args": ["dict"],
-            "type": "Iterator",
+            "type": ["Iterator", [0]],
             "MustTerminate": true
         },
         "values": {
             "args": ["dict"],
-            "type": "list",
+            "type": ["list", [1]],
             "MustTerminate": true
         }
     },
@@ -261,8 +259,7 @@
         },
         "get": {
             "args": ["dict", "object"],
-            "type": "object",
-            "generic_type": 1
+            "type": 1
         },
         "__bool__": {
             "args": ["dict"],
@@ -679,12 +676,12 @@
     "methods": {
         "__iter__": {
             "args": ["str"],
-            "type": "Iterator",
+            "type": ["Iterator", ["str"]],
             "MustTerminate": true
         },
         "split": {
             "args": ["str", "str"],
-            "type": "list",
+            "type": ["list", ["str"]],
             "MustTerminate": true
         },
         "format": {
@@ -720,7 +717,7 @@
         },
         "__iter__": {
             "args": ["bytes"],
-            "type": "Iterator",
+            "type": ["Iterator", ["int"]],
             "MustTerminate": true
         }
     },
@@ -841,7 +838,7 @@
         },
         "__iter__": {
             "args": ["bytearray"],
-            "type": "Iterator",
+            "type": ["Iterator", ["int"]],
             "MustTerminate": true
         },
         "__getitem_slice__": {
@@ -1058,23 +1055,19 @@
         },
         "take": {
             "args": ["PSeq", "__prim__int"],
-            "type": "PSeq",
-            "generic_type": -2
+            "type": ["PSeq", [0]]
         },
         "drop": {
             "args": ["PSeq", "__prim__int"],
-            "type": "PSeq",
-            "generic_type": -2
+            "type": ["PSeq", [0]]
         },
         "update": {
             "args": ["PSeq", "__prim__int", "object"],
-            "type": "PSeq",
-            "generic_type": -2
+            "type": ["PSeq", [0]]
         },
         "__add__": {
             "args": ["PSeq", "PSeq"],
-            "type": "PSeq",
-            "generic_type": -2
+            "type": ["PSeq", [0]]
         },
         "__eq__": {
             "args": ["PSeq", "PSeq"],
@@ -1169,13 +1162,11 @@
         },
         "__add__": {
             "args": ["PSet", "PSet"],
-            "type": "PSet",
-            "generic_type": -2
+            "type": ["PSet", [0]]
         },
         "__sub__": {
             "args": ["PSet", "PSet"],
-            "type": "PSet",
-            "generic_type": -2
+            "type": ["PSet", [0]]
         },
         "__eq__": {
             "args": ["PSet", "PSet"],
@@ -1209,13 +1200,11 @@
         },
         "__add__": {
             "args": ["PMultiset", "PMultiset"],
-            "type": "PMultiset",
-            "generic_type": -2
+            "type": ["PMultiset", [0]]
         },
         "__sub__": {
             "args": ["PMultiset", "PMultiset"],
-            "type": "PMultiset",
-            "generic_type": -2
+            "type": ["PMultiset", [0]]
         },
         "__eq__": {
             "args": ["PMultiset", "PMultiset"],
@@ -1381,7 +1370,7 @@
         },
         "sorted": {
             "args": ["list"],
-            "type": "list",
+            "type": ["list", ["int"]],
             "MustTerminate": true
         },
         "hash": {

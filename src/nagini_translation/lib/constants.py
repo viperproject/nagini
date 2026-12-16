@@ -399,11 +399,11 @@ MYPY_SUPERCLASSES = {
 EVAL_IO_SIGNATURE = ('eval_io', 'func', 'arg', 'result')
 
 # Types of mypy that are represented by a built-in class in Nagini, with the
-# type arguments of the representation: each the index of one of the mypy
-# type's, or a class with its own type arguments.
+# type arguments of the representation, as templates (Analyzer._template_type)
+# of the mypy type's.
 TYPE_ALIASES = {
     # We cheat and represent type enumerate as a list of pairs.
-    'builtins.enumerate': (LIST_TYPE, [(TUPLE_TYPE, [(INT_TYPE, []), 0])]),
+    'builtins.enumerate': (LIST_TYPE, [(TUPLE_TYPE, [INT_TYPE, 0])]),
     # Nothing but int is supported as an index.
     'typing.SupportsIndex': (INT_TYPE, []),
     'typing_extensions.SupportsIndex': (INT_TYPE, []),

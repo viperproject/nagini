@@ -1233,7 +1233,6 @@ class PythonMethod(PythonNode, PythonScope, ContainerInterface, PythonStatementC
         self.var_arg = None   # direct
         self.kw_arg = None  # direct
         self.type = None  # infer
-        self.generic_type = -1
         self.result = None  # infer
         self.error_var = None  # infer
         self.declared_exceptions = OrderedDict()  # direct

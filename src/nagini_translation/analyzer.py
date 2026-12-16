@@ -432,11 +432,9 @@ class Analyzer(ast.NodeVisitor):
                                                       self.module.global_module))
             ctr += 1
             method.add_arg(name, arg)
-        if if_method['type']:
-            method.type = self.find_or_create_class(if_method['type'],
-                                                    self.module.global_module)
-        if 'generic_type' in if_method:
-            method.generic_type = if_method['generic_type']
+        if if_method['type'] is not None:
+            method.type = self._template_type(if_method['type'],
+                                              list(cls.type_vars.values()) if cls else [])
         cont = cls if cls else container
         if predicate:
             cont.predicates[method_name] = method
@@ -1845,7 +1843,7 @@ class Analyzer(ast.NodeVisitor):
                         for arg in mypy_type.args]
                 alias = TYPE_ALIASES.get(mypy_type.type.fullname)
                 if alias is not None:
-                    args = [self._alias_type_arg(arg, args) for arg in alias[1]]
+                    args = [self._template_type(arg, args) for arg in alias[1]]
                 # mypy's tuple instance is a tuple of any length.
                 result = GenericType(result, args, exact_length=result.name != TUPLE_TYPE)
         elif self.types.is_normal_type(mypy_type):
@@ -1914,18 +1912,20 @@ class Analyzer(ast.NodeVisitor):
             raise UnsupportedException(node, desc=msg)
         return result
 
-    def _alias_type_arg(self, template, args: List[PythonType]) -> PythonType:
+    def _template_type(self, template, args: List[PythonType]) -> PythonType:
         """
-        A type argument of the class that represents a type of mypy, as
-        TYPE_ALIASES gives it, for that type's arguments ``args``.
+        The type a template of TYPE_ALIASES or builtins.json gives for the type
+        arguments ``args``: an index is one of them, a name that built-in
+        class, and a pair of a name and templates that class with those as its
+        type arguments.
         """
         if isinstance(template, int):
             return args[template]
+        if isinstance(template, str):
+            return self.module.global_module.classes[template]
         name, template_args = template
-        cls = self.module.global_module.classes[name]
-        if not template_args:
-            return cls
-        return GenericType(cls, [self._alias_type_arg(arg, args) for arg in template_args])
+        return GenericType(self.module.global_module.classes[name],
+                           [self._template_type(arg, args) for arg in template_args])
 
     def _convert_normal_type(self, mypy_type) -> PythonType:
         if mypy_type._fullname in TYPE_ALIASES:
