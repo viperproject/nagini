@@ -2218,8 +2218,7 @@ def missing_member(attr: str, cls: PythonClass, node: ast.AST) -> UnsupportedExc
         attr, cls.name, builtin and builtin.name)
     receiver, _ = member_access(node)
     if receiver is not None and not isinstance(receiver, ast.Name):
-        message += (' (isinstance narrows only the type of a local variable; assign the '
-                    'receiver to one)')
+        message += ' (isinstance narrows only the type of a local variable)'
     return UnsupportedException(node, message)
 
 

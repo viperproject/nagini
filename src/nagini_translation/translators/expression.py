@@ -206,10 +206,8 @@ class ExpressionTranslator(CommonTranslator):
                                                                   node, ctx)
         if isinstance(iter_type, GenericType) and not iter_type.splits():
             return iter_stmt, iter, iter_type
-        hint = ('; iterate a list, or build the result with a while loop'
-                if iter_type.name == 'range' else '')
         raise UnsupportedException(
-            node, 'comprehension over {}{}'.format(type_text(iter_type), hint))
+            node, 'comprehension over {}'.format(type_text(iter_type)))
 
     def _create_list_comp_inhale(self, result_var: PythonVar, list_type: PythonType,
                                  element_var: PythonVar, body: Expr, node: ast.ListComp,

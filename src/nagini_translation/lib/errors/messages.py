@@ -251,7 +251,7 @@ INVALID_PROGRAM_MESSAGES = {
     'purity.violated':
         'an impure construct (e.g. a call to a non-@Pure function or method) '
         'appears where only pure expressions are allowed, such as contracts '
-        'or loop guards. Evaluate it into a local variable first.',
+        'or loop guards.',
     'invalid.perm.amount':
         'this expression cannot be used as a permission amount. Permission '
         'amounts must be built from integer literals and int-typed '
@@ -295,9 +295,7 @@ INVALID_PROGRAM_MESSAGES = {
         'and __contains__).',
     'generic.constructor.without.type':
         'the type arguments of this collection literal or constructor call '
-        'cannot be inferred from its context. Assign it to a target with an '
-        'explicit type annotation (e.g. xs: Set[int] = set()) or pass it to a '
-        'parameter whose type provides them.',
+        'cannot be inferred from its context.',
     'function.return.missing':
         'a @Pure function must end in a return statement on every path.',
     'function.throws.exception':

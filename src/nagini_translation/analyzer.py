@@ -1017,7 +1017,7 @@ class Analyzer(ast.NodeVisitor):
             raise InvalidProgramException(
                 node, 'builtin.predicate.shadowed',
                 f'"{name}" is a built-in Nagini predicate name and cannot be '
-                'redefined; choose a different name.')
+                'redefined.')
         assert isinstance(name, str)
         if self.is_io_operation(node):
             self.io_operation_analyzer.analyze_io_operation(node)
@@ -1451,8 +1451,7 @@ class Analyzer(ast.NodeVisitor):
                     raise InvalidProgramException(
                         node, 'invalid.program',
                         message='Exsures names an exception type Nagini '
-                                'cannot resolve: {}. Use a module-defined '
-                                'Exception subclass.'.format(
+                                'cannot resolve: {}.'.format(
                                     ast.unparse(node.args[0])))
                 if exception not in self.current_function.declared_exceptions:
                     self.current_function.declared_exceptions[exception] = []
@@ -1828,7 +1827,7 @@ class Analyzer(ast.NodeVisitor):
         raise UnsupportedException(node, 'async function')
 
     def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        raise UnsupportedException(node, 'generator expression; use a list comprehension')
+        raise UnsupportedException(node, 'generator expression')
 
     def convert_type(self, mypy_type, node, bound_type_vars: Dict[str, PythonType] = None) -> PythonType:
         """

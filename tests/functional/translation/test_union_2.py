@@ -21,6 +21,6 @@ class K:
 
 def narrowed_field(k: K) -> int:
     if isinstance(k.v, A):
-        #:: ExpectedOutput(unsupported:'x' of a receiver that may be a B: B has no 'x' (isinstance narrows only the type of a local variable; assign the receiver to one))
+        #:: ExpectedOutput(unsupported:'x' of a receiver that may be a B: B has no 'x' (isinstance narrows only the type of a local variable))
         return k.v.x
     return 0
