@@ -1175,10 +1175,13 @@ class GhostChecker(ast.NodeVisitor):
         is_e2_ghost = self.is_ghost(e2)
 
         is_conversion = not is_e1_ghost and is_e2_ghost
-        if (allow_conversion and is_conversion and isinstance(e1, ast.AST) and
-                not (isinstance(e1, ast.Call) and not e1.is_pure)):
-            e1.is_ghost = True
-            e1.contains_ghost = True
+        if allow_conversion and is_conversion and isinstance(e1, ast.AST):
+            if not isinstance(e1, ast.Call):
+                e1.is_ghost = True
+                e1.contains_ghost = True
+            elif e1.is_pure:
+                # Removed with its arguments, whereas an impure call is kept.
+                self._check_ghost_func(e1)
 
         may_assign = (allow_conversion and is_conversion) or (is_e1_ghost == is_e2_ghost)
         in_this_ctx = (not self.in_ghost_ctx) or is_e2_ghost
