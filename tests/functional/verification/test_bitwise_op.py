@@ -287,3 +287,28 @@ def int_bit_length_general(a: int) -> None:
     if a > 2:
         assert a.bit_length() == (a >> 1).bit_length() + 1
     
+
+
+def negative_results() -> None:
+    a = -1
+    b = -256
+    assert a & a == -1
+    assert b | 255 == -1
+    assert b ^ -1 == 255
+    assert 127 ^ -128 == -1
+    assert True | -2 == -1
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert a & a == 255
+
+
+def shift_past_64(x: int, y: int) -> None:
+    Requires(x == 1 and y == -1)
+    assert y >> 100 == -1
+    assert x << 100 > 0
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert x << 100 == 0
+
+
+def shift_unbounded(x: int) -> None:
+    assert x << 3 == x * 8
+    assert x >> 3 == x // 8

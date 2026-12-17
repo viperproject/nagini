@@ -119,8 +119,8 @@ The following command line options are available::
     
     --int-bitops-size
                     Bitwise operations on integers (e.g. 12 ^ -5) are supported only for integers which can
-                    be proven to be in a specific range, namely the range of n-bit signed integers.
-                    This parameter sets the value of n.
+                    be proven to be in a specific range, namely [-2**n, 2**n - 1].
+                    This parameter sets the value of n, which must be at least 1. Shifts need no range.
                     Default: 8.
                     
     --boogie        

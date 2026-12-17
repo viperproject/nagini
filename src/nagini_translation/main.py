@@ -66,10 +66,12 @@ def parse_sil_file(sil_path: str, bv_path: str, bv_size: int, jvm, float_option:
     assert parser
     with open(sil_path, 'r') as file:
         text = file.read()
+    if bv_size < 1:
+        raise ValueError('--int-bitops-size must be at least 1, so that bools are in range')
     with open(bv_path, 'r') as file:
         int_min = -(2 ** (bv_size))
         int_max = 2 ** (bv_size) - 1
-        text += "\n" + file.read().replace("NBITS", str(bv_size)).replace("INT_MIN_VAL", str(int_min)).replace("INT_MAX_VAL", str(int_max))
+        text += "\n" + file.read().replace("VBITS", str(bv_size + 1)).replace("NBITS", str(bv_size)).replace("INT_MIN_VAL", str(int_min)).replace("INT_MAX_VAL", str(int_max))
     if float_option == "real":
         text = text.replace("float.sil", "float_real.sil")
     if float_option == "ieee32":
