@@ -238,7 +238,8 @@ class GhostChecker(ast.NodeVisitor):
         # i.e. ghost classes only have explicit ghost bases (and the implicit object base).
         object_class = self.global_module.classes[OBJECT_TYPE]
         superclass = current_class.superclass
-        if not (superclass is object_class or
+        defines_adt = current_class.is_adt and current_class.is_defining_adt
+        if not (superclass is object_class or defines_adt or
                 self.is_ghost(superclass) == current_class.is_ghost):
             raise InvalidProgramException(node, "invalid.ghost.classDef")
 
@@ -937,11 +938,12 @@ class GhostChecker(ast.NodeVisitor):
                 curr_cls = curr_cls.superclass
             if init is None:
                 # Empty object init
-                res = self.is_ghost(called_func) or self.in_ghost_ctx or is_receiver_ghost
-                call.is_ghost = res
-                call.contains_ghost = res or self._args_contain_ghost(call)
+                if self.is_ghost(called_func) or self.in_ghost_ctx or is_receiver_ghost:
+                    return self._check_ghost_func(call)
+                call.is_ghost = False
+                call.contains_ghost = self._args_contain_ghost(call)
                 call.is_pure = True
-                return res, None
+                return False, None
             # Constructor calls return an instance of the class, not the result
             # of __init__, so we remember the ghost information of the class here.
             is_class_ghost = self.is_ghost(called_func)
