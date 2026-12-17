@@ -377,8 +377,9 @@ async def verify_file(path: str, methods: Optional[List[str]] = None,
     (module-global) statements.
 
     `base_dir` is the package root used to resolve intra-package imports during
-    type checking; set it for a file that is part of a package (so its imports
-    resolve), and leave it unset for a standalone file. Pass a `job_token` to
+    type checking: the file is the module its path from there names. Unset, it
+    is the deepest MYPYPATH or `--mypy-path` directory the file is in, and for a
+    file in none the file is a standalone `__main__`. Pass a `job_token` to
     allow precisely cancelling this run via the `cancel` tool. Multiple
     verifications may run concurrently.
 

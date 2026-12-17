@@ -355,7 +355,8 @@ def main() -> None:
         default=config.mypy_path)
     parser.add_argument(
         '--base-dir',
-        help='base directory',
+        help='directory the file\'s module is named from (default: the deepest '
+             '--mypy-path or MYPYPATH directory it is in)',
         default=None)
     parser.add_argument(
         '--print-viper',

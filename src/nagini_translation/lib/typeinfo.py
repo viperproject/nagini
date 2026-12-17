@@ -7,6 +7,7 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import logging
 import mypy.build
+import mypy.modulefinder
 import os
 import re
 import tokenize
@@ -30,6 +31,21 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 
 logger = logging.getLogger('nagini_translation.lib.typeinfo')
+
+
+def search_base(path: str) -> Optional[str]:
+    """
+    The deepest of the MYPYPATH and ``config.mypy_path`` directories that a
+    file is in, which mypy names it from with --explicit-package-bases; None
+    for a file in none.
+    """
+    entries = mypy.modulefinder.mypy_path()
+    if config.mypy_path:
+        entries += config.mypy_path.split(os.pathsep)
+    path = os.path.abspath(path)
+    found = [d for d in map(os.path.abspath, filter(None, entries))
+             if path.startswith(os.path.join(d, ''))]
+    return max(found, key=len, default=None)
 
 
 class HasTypeObject(TypeQuery[bool]):
@@ -314,10 +330,16 @@ class TypeVisitor(TraverserVisitor):
     def startswith(self, l1, l2):
         return len(l2) <= len(l1) and all(l1[i] == ele for i, ele in enumerate(l2))
 
+    def local(self, fqn: List[str]) -> List[str]:
+        """A name of the main module under ``__main__``; one of another module,
+        a submodule of a main package too, as it is."""
+        if (self.real_path is None or not self.startswith(fqn, self.real_path) or
+                any('.'.join(fqn[:i]) in self.translated for i in range(len(self.real_path) + 1, len(fqn)))):
+            return fqn
+        return ['__main__'] + fqn[len(self.real_path):]
+
     def set_type(self, fqn, type, line, col, return_type=False):
-        if self.real_path is not None:
-            if self.startswith(fqn, self.real_path):
-                fqn = ['__main__'] + fqn[len(self.real_path):]
+        fqn = self.local(fqn)
         if return_type and isinstance(type, mypy.types.CallableType):
             type = type.ret_type
         if not type or isinstance(type, mypy.types.AnyType):
@@ -529,10 +551,7 @@ class TypeVisitor(TraverserVisitor):
         if hasattr(node, 'node') and isinstance(node.node, mypy.nodes.TypeAlias):
             return node.fullname
         elif hasattr(node, 'fullname'):
-            fullname = node.fullname.split('.')
-            if self.real_path is not None:
-                if self.startswith(fullname, self.real_path):
-                    fullname = ['__main__'] + fullname[len(self.real_path):]
+            fullname = self.local(node.fullname.split('.'))
             if tuple(fullname) in self.type_vars:
                 result = self.type_vars[tuple(fullname)]
                 return result
@@ -676,7 +695,10 @@ class TypeInfo:
         """
         Typechecks the given file and collects all type information needed for
         the translation to Viper. With ``confirm``, any errors of the first
-        strict build are confirmed by a second non-strict one.
+        strict build are confirmed by a second non-strict one. The file is the
+        module its path from ``base_dir`` names, by default from the deepest
+        directory of mypy's search path it is in (``search_base``); a
+        package's ``__init__`` is the package.
         """
 
         def report_errors(errors: List[str]) -> None:
@@ -685,15 +707,17 @@ class TypeInfo:
             raise TypeException([self._char_positions(e) for e in errors])
 
         module_name = None
+        if base_dir is None:
+            base_dir = search_base(filename)
         if base_dir is not None:
             relpath = os.path.relpath(filename, base_dir)
-            if '..' not in relpath:
+            if os.pardir not in relpath.split(os.sep):
                 relpath = relpath.replace('/', '.').replace('\\', '.')
                 if relpath.endswith('.py'):
                     relpath = relpath[:-3]
                 elif relpath.endswith('.pyi'):
                     relpath = relpath[:-4]
-                module_name = relpath
+                module_name = None if relpath == '__init__' else relpath.removesuffix('.__init__')
         self.module_name = module_name
         try:
             options_strict = self._create_options(True)
