@@ -53,6 +53,7 @@ from nagini_translation.lib.program_nodes import (
     UnionType,
 )
 from nagini_translation.lib.util import (
+    binds_locally,
     get_func_name,
     InvalidProgramException,
     isBytes,
@@ -94,16 +95,35 @@ def lookup_scopes(ctx: 'Context') -> Tuple[List[ContainerInterface], PythonNode]
     return [ctx] + classes + own, container
 
 
-def resolves_to_builtin(name: ast.AST, types: 'TypeInfo') -> Optional[bool]:
+def name_scope(name: ast.AST, types: Optional['TypeInfo']) -> Optional[str]:
     """
-    Whether mypy, which follows Python's scopes, resolved ``name`` to a builtin;
-    None if it has no record of the name, e.g. the callee of typing.cast or a
-    name Nagini made.
+    The scope of what ``name`` refers to: 'local' for a variable of a function,
+    lambda or comprehension it is in, by Python's scoping (``binds_locally``;
+    mypy binds a read before the function assigns the name outside it); else
+    as mypy resolved it: 'member' (a class body's), 'global' or 'builtin'
+    (Python's or typing's); None if mypy has no record of the name, e.g. one in
+    a type or one Nagini made.
     """
+    if isinstance(name, ast.Name) and binds_locally(name):
+        return 'local'
     position = span(name)
     file = getattr(name, 'file', None)
-    fullname = types.name_fullname(file, position) if file and position else None
-    return None if fullname is None else fullname.startswith('builtins.')
+    binding = types.name_binding(file, position) if types and file and position else None
+    if binding is None:
+        return None
+    scope, fullname = binding
+    if scope == 'global' and fullname.startswith(('builtins.', 'typing.')):
+        return 'builtin'
+    return scope
+
+
+def resolves_to_builtin(name: ast.AST, types: 'TypeInfo') -> Optional[bool]:
+    """
+    Whether ``name`` refers to a builtin (``name_scope``); None if mypy has no
+    record of the name.
+    """
+    scope = name_scope(name, types)
+    return None if scope is None else scope == 'builtin'
 
 
 def get_target(node: ast.AST,
@@ -119,10 +139,26 @@ def get_target(node: ast.AST,
     """
     module = next((cont for cont in containers if isinstance(cont, PythonModule)), None)
     if isinstance(node, ast.Name):
-        if module and resolves_to_builtin(node, module.types):
+        scope = name_scope(node, module.types if module else None)
+        if scope == 'local':
+            containers = [cont for cont in containers
+                          if not isinstance(cont, (PythonModule, PythonClass))]
+        elif scope == 'builtin':
             # Nagini's scopes hold names that Python's do not, such as a
             # class's in its methods.
             containers = [module.global_module]
+        elif scope in ('global', 'member'):
+            classes = [cont for cont in containers if isinstance(cont, PythonClass)]
+            others = [cont for cont in containers if not isinstance(cont, PythonClass)]
+            if scope == 'member':
+                # Read in a class body.
+                return find_entry(node.id, True, classes + others)
+            # A class holds no global, but the type variables no module holds.
+            entry = find_entry(node.id, True, others)
+            if entry is None:
+                entry = find_entry(node.id, True, classes)
+                entry = entry if isinstance(entry, TypeVar) else None
+            return entry
         return find_entry(node.id, True, containers)
     elif type and isStr(node):
         result = find_entry(node.value, True, containers)
@@ -336,7 +372,8 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
             type_class = module.global_module.classes[TYPE_TYPE]
             return GenericType(type_class, [target])
     if isinstance(node, (ast.Attribute, ast.Name)):
-        if isinstance(node, ast.Name) and node.id == 'Ellipsis':
+        if (isinstance(node, ast.Name) and node.id == 'Ellipsis' and
+                resolves_to_builtin(node, module.types) is not False):
             return module.global_module.classes[ELLIPSIS_TYPE]
         # All these cases should be handled by get_target, so if we get here,
         # the node refers to something unknown in the given context.
@@ -616,6 +653,8 @@ def _get_call_type(node: ast.Call, module: PythonModule,
                                   containers, container)
             else:
                 raise UnsupportedException(node)
+        if name_scope(node.func, module.types) == 'local':
+            return None
         if node.func.id in module.classes:
             return module.classes[node.func.id]
         elif module.get_func_or_method(node.func.id) is not None:

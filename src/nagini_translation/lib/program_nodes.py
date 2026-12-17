@@ -168,6 +168,9 @@ class PythonModule(PythonScope, ContainerInterface, PythonStatementContainer):
         self.node_factory = node_factory
         self.types = types
         self.type_vars = OrderedDict()
+        # The assignments that define a type alias or a type variable, to the
+        # name they define.
+        self.type_definitions = {}
         self.file = file
         self.defined_var = None
         self.names_var = None

@@ -27,7 +27,7 @@ from nagini_translation.lib.util import (
     char_columns,
     construct_lambda_prefix,
 )
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 
 logger = logging.getLogger('nagini_translation.lib.typeinfo')
@@ -170,10 +170,48 @@ def type_error(message: str, main_file: str = '__main__') -> Optional[LocatedTyp
         match['msg'])
 
 
+def mypy_span(node, char_column: Callable[[int, int], int]) -> Optional[Tuple[int, int, int, int]]:
+    """The span (util.span) of a mypy AST node, if it has one, as the analyzer has it."""
+    position = (node.line, node.column, getattr(node, 'end_line', None),
+                getattr(node, 'end_column', None))
+    if None in position or min(position) < 0:
+        return None
+    line, column, end_line, end_column = position
+    return line, char_column(line, column), end_line, char_column(end_line, end_column)
+
+
+class BindingVisitor(TraverserVisitor):
+    """
+    Records the scope and full name of what mypy resolved each name to, by the
+    name's span: 'local' for a variable of a function, lambda or comprehension,
+    'member' for one of a class body and 'global' for one of a module. A global
+    that mypy resolved to something else than the module binds the name to
+    (a read that precedes the binding, and that a loop may run after it) is
+    recorded as the module's.
+    """
+    SCOPES = {mypy.nodes.LDEF: 'local', mypy.nodes.MDEF: 'member', mypy.nodes.GDEF: 'global'}
+
+    def __init__(self, source: str, module_names: mypy.nodes.SymbolTable):
+        self.char_column = char_columns(source)
+        self.module_names = module_names
+        self.bindings = {}
+
+    def visit_name_expr(self, node: mypy.nodes.NameExpr):
+        span = mypy_span(node, self.char_column)
+        if span is None or node.kind not in self.SCOPES:
+            return
+        fullname = node.fullname
+        own = self.module_names.get(node.name)
+        if node.kind == mypy.nodes.GDEF and own is not None and own.fullname:
+            fullname = own.fullname
+        self.bindings[span] = (self.SCOPES[node.kind], fullname)
+
+
 class TypeVisitor(TraverserVisitor):
     def __init__(self, type_map, path, ignored_lines, real_path, source='',
-                 translated=frozenset()):
+                 translated=frozenset(), module_names=None):
         """``translated`` are the names of the modules Nagini translates."""
+        self.module_names = module_names
         self.char_column = char_columns(source)
         self.translated = translated
         self.prefix = []
@@ -182,8 +220,6 @@ class TypeVisitor(TraverserVisitor):
         self.ghost_names = {}
         self.type_map = type_map
         self.expr_types = {}
-        # The span of a name -> the fullname of what mypy resolved it to.
-        self.name_fullnames = {}
         self.path = path
         self.ignored_lines = ignored_lines
         self.type_aliases = {}
@@ -265,9 +301,16 @@ class TypeVisitor(TraverserVisitor):
 
     def visit_assignment_stmt(self, node: mypy.nodes.AssignmentStmt):
         analyzed = getattr(node.rvalue, "analyzed", None)
-        if isinstance(analyzed, mypy.nodes.TypeAliasExpr):
-            key = tuple(self.prefix + [node.lvalues[0].name])
-            self.type_aliases[key] = analyzed.node
+        if node.is_alias_def:
+            lvalue = node.lvalues[0]
+            key = tuple(self.prefix + [lvalue.name])
+            if isinstance(analyzed, mypy.nodes.TypeAliasExpr):
+                self.type_aliases[key] = analyzed.node
+            elif lvalue.kind == mypy.nodes.GDEF:
+                self.type_aliases[key] = self.module_names[lvalue.name].node
+            else:
+                # An alias in a class or function, which Nagini rejects.
+                self.type_aliases[key] = None
         elif isinstance(analyzed, mypy.nodes.TypeVarExpr):
             key = tuple(self.prefix + [analyzed.name])
             self.type_vars[key] = (analyzed.upper_bound, analyzed.values)
@@ -275,18 +318,9 @@ class TypeVisitor(TraverserVisitor):
             super().visit_assignment_stmt(node)
 
     def visit_name_expr(self, node: mypy.nodes.NameExpr):
-        span = self.span(node)
-        if node.fullname and span is not None:
-            self.name_fullnames[span] = node.fullname
-        is_alias = False
         if node.name == '_':
             return
-        for i in range(len(self.prefix)):
-            key = tuple(self.prefix[:i] + [node.name])
-            if key in self.type_aliases:
-                is_alias = True
-                break
-        if (node.name not in LITERALS and not is_alias):
+        if node.name not in LITERALS and not isinstance(node.node, mypy.nodes.TypeAlias):
             name_type = self.type_of(node)
             # References to functions are not recorded, but a class object is
             # also typed as a callable (its constructor), and those are
@@ -519,14 +553,7 @@ class TypeVisitor(TraverserVisitor):
             self.expr_types[span] = expr_type
 
     def span(self, node) -> Optional[Tuple[int, int, int, int]]:
-        """The span (util.span) of a mypy AST node, if it has one, as the analyzer has it."""
-        position = (node.line, node.column, getattr(node, 'end_line', None),
-                    getattr(node, 'end_column', None))
-        if None in position or min(position) < 0:
-            return None
-        line, column, end_line, end_column = position
-        return (line, self.char_column(line, column), end_line,
-                self.char_column(end_line, end_column))
+        return mypy_span(node, self.char_column)
 
     def type_of(self, node):
         if hasattr(node, 'node') and isinstance(node.node, mypy.nodes.MypyFile):
@@ -578,7 +605,9 @@ class TypeInfo:
         self.all_types = {}
         self.alt_types = {}
         self.expr_types = {}
-        self.name_fullnames = {}
+        # (file, span of a name) -> the scope and full name of what mypy resolved it
+        # to (BindingVisitor).
+        self.name_bindings = {}
         self.files = {}
         self.sources = {}
         self.type_aliases = {}
@@ -764,19 +793,20 @@ class TypeInfo:
                 real_name = name.split('.')
                 name = '__main__'
             self.files[name] = file.path
-            visitor = TypeVisitor(result.types, name,
-                                  file.ignored_lines, real_name,
-                                  self.sources.get(os.path.abspath(file.path), ''),
-                                  translated)
+            path = os.path.abspath(file.path)
+            source = self.sources.get(path, '')
+            visitor = TypeVisitor(result.types, name, file.ignored_lines, real_name, source,
+                                  translated, file.names)
             visitor.prefix = name.split('.')
             visitor.visit(file)
             self.all_types.update(visitor.all_types)
             self.alt_types.update(visitor.alt_types)
             for span, expr_type in visitor.expr_types.items():
                 self.expr_types[(name,) + span] = expr_type
-            path = os.path.abspath(file.path)
-            for span, fullname in visitor.name_fullnames.items():
-                self.name_fullnames[(path,) + span] = fullname
+            bindings = BindingVisitor(source, file.names)
+            bindings.visit(file)
+            for span, binding in bindings.bindings.items():
+                self.name_bindings[(path,) + span] = binding
             self.type_aliases.update(visitor.type_aliases)
             self.type_vars.update(visitor.type_vars)
             self.ghost_names.update(visitor.ghost_names)
@@ -813,12 +843,13 @@ class TypeInfo:
         else:
             return result, alts
 
-    def name_fullname(self, file: str, span: Tuple[int, int, int, int]) -> Optional[str]:
+    def name_binding(self, file: str,
+                     span: Tuple[int, int, int, int]) -> Optional[Tuple[str, str]]:
         """
-        The fullname of what mypy resolved the name with the given span
-        (util.span) in the given file to, if it recorded one.
+        The scope and full name of what mypy resolved the name with the given span
+        (util.span) in the given file to (BindingVisitor), if it recorded one.
         """
-        return self.name_fullnames.get((file,) + span)
+        return self.name_bindings.get((file,) + span)
 
     def get_expr_type(self, module: str, span: Tuple[int, int, int, int]):
         """

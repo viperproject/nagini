@@ -72,7 +72,7 @@ from nagini_translation.lib.util import (
     UnsupportedException
 )
 from nagini_translation.translators.abstract import AbstractTranslator
-from typing import Callable, List, Optional, Tuple, Union
+from typing import Callable, List, Optional, Set, Tuple, Union
 
 
 class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
@@ -455,6 +455,20 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         cls = getattr(declaration, 'python_class', None)
         return (isinstance(cls, PythonClass) and cls.node is None and
                 hasattr(builtins, cls.name))
+
+    def named_class_deps(self, expr: ast.expr, module: PythonModule,
+                         ctx: Context) -> Set[Tuple[ast.AST, PythonClass, PythonModule]]:
+        """
+        The classes the type expression ``expr`` names, which evaluating it reads,
+        as definition dependencies.
+        """
+        deps = set()
+        for node in ast.walk(expr):
+            if isinstance(node, (ast.Name, ast.Attribute)):
+                target = self.get_target(node, ctx)
+                if isinstance(target, PythonClass) and not target.interface:
+                    deps.add((node, target, module))
+        return deps
 
     def _get_global_definedness_conditions(self, declaration: PythonNode,
                                            module: PythonModule, ref_node: ast.AST,

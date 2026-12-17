@@ -68,7 +68,7 @@ from nagini_translation.lib.resolver import get_iteration_type, operator_method
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
 from nagini_translation.lib.errors import rules
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Set, Tuple, Union
 
 
 class StatementTranslator(CommonTranslator):
@@ -381,7 +381,8 @@ class StatementTranslator(CommonTranslator):
             method = ctx.module.io_operations.get(node.name)
         if not method:
             return []
-        dep_check = self._check_dependencies_defined(method, node, ctx)
+        dep_check = self._check_dependencies_defined(method.definition_deps, node.name,
+                                                     node, ctx)
         return dep_check + [self.set_global_defined(method, ctx.module, node, ctx)]
 
     def translate_stmt_ClassDef(self, node: ast.ClassDef, ctx: Context) -> List[Stmt]:
@@ -398,7 +399,8 @@ class StatementTranslator(CommonTranslator):
         pos = self.to_position(node, ctx)
         info = self.no_info(ctx)
 
-        stmts.extend(self._check_dependencies_defined(cls, node, ctx))
+        stmts.extend(self._check_dependencies_defined(cls.definition_deps, node.name,
+                                                      node, ctx))
         for base in node.bases:
             decl = self.get_target(base, ctx)
             if (isinstance(decl, PythonType) and
@@ -424,20 +426,22 @@ class StatementTranslator(CommonTranslator):
         ctx.current_class = old_class
         return stmts + [self.set_global_defined(cls, ctx.module, node, ctx)]
 
-    def _check_dependencies_defined(self, py_node: PythonNode, node: ast.AST,
+    def _check_dependencies_defined(self, deps: Set[Tuple[ast.AST, PythonNode,
+                                                          PythonModule]],
+                                    name: str, node: ast.AST,
                                     ctx: Context) -> List[Stmt]:
         """
-        Returns statements that assert that all dependencies needed for the declaration
-        of the given PythonNode are currently defined.
+        Returns statements that assert that the given dependencies of the declaration
+        of ``name`` are currently defined.
         """
         if ctx.current_class:
             return []
-        msg = 'all dependencies of "' + node.name + '" are defined'
+        msg = 'all dependencies of "' + name + '" are defined'
         dep_pos = self.to_position(node, ctx, error_string=msg)
         info = self.no_info(ctx)
 
         deps_defined = self.viper.TrueLit(dep_pos, info)
-        for ref, decl, mod in py_node.definition_deps:
+        for ref, decl, mod in deps:
             if self._is_runtime_defined(decl):
                 continue
             module_set = mod.names_var[1]
@@ -1467,8 +1471,7 @@ class StatementTranslator(CommonTranslator):
 
         target = self.get_target(lhs, ctx)
         if isinstance(target, PythonType):
-            # We're assigning a type alias
-            return [], []
+            raise UnsupportedException(lhs, 'assignment to a type')
         if isinstance(target, PythonMethod):
             # We're assigning to a property, so we have to call the method representing
             # the property setter.
@@ -1709,14 +1712,24 @@ class StatementTranslator(CommonTranslator):
         assign_val = self.viper.EqCmp(list_field_acc, seq_from, position, info)
         return stmt + [assign_stmt] + after_assign, val + [assign_val]
 
+    def _translate_type_definition(self, node: Union[ast.Assign, ast.AnnAssign],
+                                   ctx: Context) -> List[Stmt]:
+        """
+        A type alias or type variable definition is translated to a check that the
+        classes it names are defined and an assignment that sets its name to be defined.
+        """
+        name = ctx.module.type_definitions[node]
+        deps = self.named_class_deps(node.value, ctx.module, ctx)
+        dep_check = self._check_dependencies_defined(deps, name, node, ctx)
+        pos = self.to_position(node, ctx)
+        info = self.no_info(ctx)
+        name_id = self.viper.IntLit(self._get_string_value(name), pos, info)
+        return dep_check + [self._set_global_defined(name_id, ctx.module.names_var[1],
+                                                     pos, info)]
+
     def translate_stmt_AnnAssign(self, node: ast.AnnAssign, ctx: Context) -> List[Stmt]:
-        if isinstance(node.target, ast.Name):
-            if node.target.id in ctx.module.type_vars:
-                # this is a type var assignment
-                return []
-            if node.target.id in ctx.module.classes:
-                # this is a type alias assignment
-                return []
+        if node in ctx.module.type_definitions:
+            return self._translate_type_definition(node, ctx)
         rhs_type = self.get_type(node.value, ctx)
         rhs_stmt, rhs = self.translate_expr(node.value, ctx)
         assign_stmts = []
@@ -1727,13 +1740,8 @@ class StatementTranslator(CommonTranslator):
 
     def translate_stmt_Assign(self, node: ast.Assign,
                               ctx: Context) -> List[Stmt]:
-        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            if node.targets[0].id in ctx.module.type_vars:
-                # this is a type var assignment
-                return []
-            if node.targets[0].id in ctx.module.classes:
-                # this is a type alias assignment
-                return []
+        if node in ctx.module.type_definitions:
+            return self._translate_type_definition(node, ctx)
         if is_get_ghost_output(node):
             return self.translate_get_ghost_output(node, ctx)
         rhs_type = self.get_type(node.value, ctx)

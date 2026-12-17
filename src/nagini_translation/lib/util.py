@@ -13,6 +13,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Optional,
@@ -285,10 +286,13 @@ def set_positions(tree: ast.AST, source: str, file: str) -> None:
     """
     Completes the positions of the nodes of the given AST of the given source
     file: column offsets become character offsets, and a node with a position
-    records the file in a 'file' attribute.
+    records the file in a 'file' attribute. Also links every node to its parent
+    (``_parent``).
     """
     char_column = char_columns(source)
     for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            child._parent = node
         if getattr(node, 'lineno', None) is not None:
             node.file = file
         for line_attr, col_attr in (('lineno', 'col_offset'),
@@ -455,6 +459,78 @@ def get_parent_of_type(node: ast.AST, typ: type) -> ast.AST:
             return parent
         parent = parent._parent
     return None
+
+
+FUNCTION_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+COMPREHENSION_SCOPES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _scope_names(scope: ast.AST) -> Tuple[FrozenSet[str], FrozenSet[str]]:
+    """
+    The names a function, lambda or comprehension binds (its parameters or
+    targets and every name its body assigns, deletes, imports or defines,
+    outside of nested scopes) except those it declares global or nonlocal, and
+    those it declares global.
+    """
+    if not hasattr(scope, '_scope_names'):
+        names, declared, global_names = set(), set(), set()
+        if isinstance(scope, FUNCTION_SCOPES):
+            args = scope.args
+            names.update(arg.arg for arg in args.posonlyargs + args.args + args.kwonlyargs +
+                         [args.vararg, args.kwarg] if arg)
+            todo = [scope.body] if isinstance(scope, ast.Lambda) else list(scope.body)
+        else:
+            todo = [generator.target for generator in scope.generators]
+        while todo:
+            node = todo.pop()
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                names.add(node.id)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                names.update(alias.asname or alias.name.split('.')[0] for alias in node.names
+                             if alias.name != '*')
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                declared.update(node.names)
+                if isinstance(node, ast.Global):
+                    global_names.update(node.names)
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                names.add(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                names.add(node.rest)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif not isinstance(node, FUNCTION_SCOPES + COMPREHENSION_SCOPES):
+                todo.extend(ast.iter_child_nodes(node))
+        scope._scope_names = frozenset(names - declared), frozenset(global_names)
+    return scope._scope_names
+
+
+def binds_locally(name: ast.Name) -> bool:
+    """
+    Whether ``name`` refers to a variable of a function, lambda or
+    comprehension it is in, by Python's scoping: one that binds it there.
+    """
+    path = [name]
+    node = getattr(name, '_parent', None)
+    while node is not None and not isinstance(node, ast.Module):
+        child = path[-1]
+        if isinstance(node, ast.Lambda):
+            inside = child is node.body
+        elif isinstance(node, FUNCTION_SCOPES):
+            inside = any(child is stmt for stmt in node.body)
+        elif isinstance(node, COMPREHENSION_SCOPES):
+            # Its first iterable is evaluated in the scope around it.
+            inside = not (child is node.generators[0] and path[-2] is child.iter)
+        else:
+            inside = False
+        if inside:
+            bound, global_names = _scope_names(node)
+            if name.id in bound:
+                return True
+            if name.id in global_names:
+                return False
+        path.append(node)
+        node = getattr(node, '_parent', None)
+    return False
 
 
 def join_expressions(operator: Callable[[T, T], T],

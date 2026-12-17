@@ -35,7 +35,7 @@ from nagini_translation.lib.constants import (
     UNARY_OPERATOR_FUNCTIONS,
 )
 from nagini_translation.lib.errors import rules
-from nagini_translation.lib.resolver import operator_method
+from nagini_translation.lib.resolver import operator_method, resolves_to_builtin
 from nagini_translation.lib.program_nodes import (
     Exit,
     GenericType,
@@ -1004,7 +1004,7 @@ class ExpressionTranslator(CommonTranslator):
 
     def translate_Name(self, node: ast.Name, ctx: Context) -> StmtsAndExpr:
         target = self.get_target(node, ctx)
-        if node.id == 'Ellipsis':
+        if node.id == 'Ellipsis' and resolves_to_builtin(node, ctx.module.types) is not False:
             return self.translate_Ellipsis(node, ctx)
         if target is None and is_type_checking(node, ctx.module.node):
             raise UnsupportedException(node, TYPE_CHECKING_USE)

@@ -26,7 +26,7 @@ from nagini_translation.lib.context import Context
 from collections import OrderedDict
 from nagini_translation.lib.resolver import get_target as do_get_target
 from nagini_translation.lib.resolver import get_type as do_get_type
-from nagini_translation.lib.resolver import lookup_scopes
+from nagini_translation.lib.resolver import lookup_scopes, name_scope
 from nagini_translation.lib.util import (
     get_func_name,
     construct_lambda_prefix,
@@ -1354,7 +1354,9 @@ class GhostChecker(ast.NodeVisitor):
             res = self.is_ghost(expr.value)
         elif isinstance(expr, ast.Name):
             items = []
-            if self.is_ghost_name(expr.id):
+            if name_scope(expr, self.current_module.types) == 'local':
+                res = self.resolve_target_ghost(expr)
+            elif self.is_ghost_name(expr.id):
                 res = True
             elif expr.id in self.current_module.type_vars:
                 res = False

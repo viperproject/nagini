@@ -48,7 +48,12 @@ from nagini_translation.lib.constants import (
     TYPE_TYPE,
 )
 from nagini_translation.lib.errors import rules
-from nagini_translation.lib.resolver import assigned_type, lookup_scopes, resolves_to_builtin
+from nagini_translation.lib.resolver import (
+    assigned_type,
+    lookup_scopes,
+    name_scope,
+    resolves_to_builtin,
+)
 from nagini_translation.lib.program_nodes import (
     Exit,
     GenericType,
@@ -91,6 +96,10 @@ from nagini_translation.translators.common import CommonTranslator
 # The builtins that are only modelled for one number of positional arguments.
 BUILTIN_ARITY = {'isinstance': 2, 'type': 1, 'len': 1, 'id': 1, 'str': 1,
                  'int': 1, 'float': 1, 'bool': 1}
+
+CALL_OF_VALUE = ('call of a value that is not a function, method or class, '
+                 'e.g. a parameter of type Callable')
+
 
 class CallTranslator(CommonTranslator):
 
@@ -816,6 +825,9 @@ class CallTranslator(CommonTranslator):
         target = self.get_target(node.func, ctx)
         if target:
             return target
+        if isinstance(node.func, ast.Name) and name_scope(node.func, ctx.module.types) == 'local':
+            # A local that Nagini has no variable for, e.g. an except handler's name.
+            raise UnsupportedException(node, CALL_OF_VALUE)
         name = get_func_name(node)
         if name in ctx.module.classes:
             # Constructor call
@@ -863,9 +875,7 @@ class CallTranslator(CommonTranslator):
         if not isinstance(called_func, PythonMethod):
             called_func = self.get_target(node.func, ctx)
         if not isinstance(called_func, PythonMethod):
-            raise UnsupportedException(
-                node, 'call of a value that is not a function, method or class, '
-                      'e.g. a parameter of type Callable')
+            raise UnsupportedException(node, CALL_OF_VALUE)
         if (isinstance(node.func, ast.Attribute) and
                 get_func_name(node.func.value) == 'super'):
             return True

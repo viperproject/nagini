@@ -65,6 +65,7 @@ from nagini_translation.lib.resolver import (
     _get_subscript_type,
     get_target as do_get_target,
     member_type,
+    name_scope,
     resolves_to_builtin,
 )
 from nagini_translation.lib.typedefs import Expr
@@ -551,8 +552,12 @@ class Analyzer(ast.NodeVisitor):
         visitor(child_node)
 
     def attach(self, node: ast.AST, parent: ast.AST) -> None:
-        """Links the node to its parent and records its expr_type."""
-        node._parent = parent
+        """
+        Links a node Nagini made to its parent (a parsed one has its own,
+        ``set_positions``) and records its expr_type.
+        """
+        if not hasattr(node, '_parent'):
+            node._parent = parent
         self.expr_type(node)
 
     def expr_type(self, node: ast.AST) -> Optional[PythonType]:
@@ -1166,77 +1171,49 @@ class Analyzer(ast.NodeVisitor):
             for p in pattern.kwd_patterns:
                 yield from self._collect_match_pattern_names(p)
 
-    def _visit_single_name_assign(self, name: ast.Name, node: ast.Assign) -> Tuple[bool, bool]:
-        is_alias = False
-        is_type_var = False
-        actual_prefix = []
-        if self.module.type_prefix:
-            actual_prefix = self.module.type_prefix.split('.')
-        actual_prefix.append(name.id)
-        lhs_name = tuple(actual_prefix)
-        # If it's a type alias marked by mypy
-        if lhs_name in self.types.type_aliases:
-            alias = self.types.type_aliases[lhs_name]
-            bounds = {var.name: self.convert_type(var.upper_bound, node)
-                      for var in alias.alias_tvars}
-            aliased_type = self.convert_type(alias.target, node, bounds)
-            self.module.classes[name.id] = aliased_type
-            is_alias = True
-        # If it's a type variable marked by mypy
-        elif lhs_name in self.types.type_vars:
-            var = self.types.type_vars[lhs_name]
-            self.module.type_vars[name.id] = var
-            is_type_var = True
-        # Could still be a type alias if RHS refers to class
-        elif not isinstance(node.value, ast.Call):
-            target = self.get_target(node.value, self.module)
-            if isinstance(target, PythonType):
-                self.module.classes[name.id] = target
-                is_alias = True
-        return is_alias, is_type_var
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        is_alias = False
-        is_type_var = False
-        # Check if this is a type alias
-        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            is_alias, is_type_var = self._visit_single_name_assign(node.targets[0], node)
-
-        # Nothing else to do for type aliases and type vars, for all other
-        # cases proceed as usual.
-        if is_alias:
-            if self.current_function or self.current_class:
-                raise InvalidProgramException(node, 'local.type.alias')
-        elif is_type_var:
-            if self.current_function or self.current_class:
-                raise InvalidProgramException(node, 'local.typevar')
+    def _defines_type(self, node: Union[ast.Assign, ast.AnnAssign]) -> bool:
+        """
+        Whether ``node`` defines a type alias or a type variable of the module, as
+        mypy has it (recorded in the module's ``type_definitions``); one inside a
+        class or function is rejected.
+        """
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if len(targets) != 1 or not isinstance(targets[0], ast.Name):
+            return False
+        name = targets[0].id
+        context = self._type_context()
+        if not self.current_class and self.module.type_prefix:
+            context = self.module.type_prefix.split('.') + context
+        key = tuple(context + [name])
+        is_alias = key in self.types.type_aliases
+        if not is_alias and key not in self.types.type_vars:
+            return False
+        if self.current_function or self.current_class:
+            raise InvalidProgramException(node, 'local.type.alias' if is_alias else 'local.typevar')
+        if not is_alias:
+            self.module.type_vars[name] = self.types.type_vars[key]
         else:
-            self.visit_default(node)
-            # Handle ghost assignment
-            if self.defines_ghost(node):
-                for target in node.targets:
-                    self.set_ghost_if_var(target)
+            alias = self.types.type_aliases[key]
+            if alias.no_args:
+                # A class without type arguments stands for the class itself.
+                self.module.classes[name] = self.convert_type(alias.target.type, node)
+            else:
+                bounds = {var.name: self.convert_type(var.upper_bound, node)
+                          for var in alias.alias_tvars}
+                self.module.classes[name] = self.convert_type(alias.target, node, bounds)
+        self.module.type_definitions[node] = name
+        return True
+
+    def visit_Assign(self, node: Union[ast.Assign, ast.AnnAssign]) -> None:
+        if self._defines_type(node):
+            return
+        self.visit_default(node)
+        if self.defines_ghost(node):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                self.set_ghost_if_var(target)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        is_alias = False
-        is_type_var = False
-        # Check if this is a type alias
-        if isinstance(node.target, ast.Name):
-            is_alias, is_type_var = self._visit_single_name_assign(node.target, node)
-
-        # Nothing else to do for type aliases and type vars, for all other
-        # cases proceed as usual.
-        if is_alias:
-            if self.current_function or self.current_class:
-                raise InvalidProgramException(node, 'local.type.alias')
-        elif is_type_var:
-            if self.current_function or self.current_class:
-                raise InvalidProgramException(node, 'local.typevar')
-        else:
-            self.visit_default(node)
-            # Handle ghost assignment
-            if self.defines_ghost(node):
-                self.set_ghost_if_var(node.target)
+        self.visit_Assign(node)
 
     def set_ghost_if_var(self, target: ast.expr) -> None:
         """
@@ -1296,12 +1273,11 @@ class Analyzer(ast.NodeVisitor):
         name = construct_lambda_prefix(node.lineno, node.col_offset)
         target = node.generators[0].target
         local_name = name + '$' + target.id
+        self.visit_but_ignore(node, node._parent)
         var = self.node_factory.create_python_var(
             target.id, target, self.typeof(target))
         # We do not infer var.is_ghost as it does not matter
         self.current_function.special_vars[local_name] = var
-        self.visit_but_ignore(node, node._parent)
-        return
 
     def visit_SetComp(self, node: ast.SetComp) -> None:
         # Set comprehensions register their element variable in the same way as
@@ -1732,10 +1708,6 @@ class Analyzer(ast.NodeVisitor):
             elif (self.current_function.kw_arg and
                     self.current_function.kw_arg.name == node.id):
                 pass
-            elif isinstance(self.get_target(node, self.module), PythonModule):
-                return
-            elif isinstance(self.get_target(node, self.module), PythonClass):
-                return
             else:
                 # We don't know this identifier yet, so it must be something
                 # new.
@@ -2061,6 +2033,19 @@ class Analyzer(ast.NodeVisitor):
         else:
             return {}
 
+    def _type_context(self) -> List[str]:
+        """
+        The names of the class, function and nested scopes of the code being
+        analyzed, under which mypy's types of its names are recorded.
+        """
+        context = []
+        if self.current_class:
+            context.extend(self.current_class.full_name)
+        if self.current_function is not None:
+            context.append(self.current_function.name)
+        context.extend(self.current_scopes)
+        return context
+
     def typeof(self, node: ast.AST) -> PythonType:
         """
         Returns the type of the given AST node.
@@ -2068,15 +2053,10 @@ class Analyzer(ast.NodeVisitor):
         if isinstance(node, ast.Name):
             if node.id in LITERALS:
                 raise UnsupportedException(node)
-            if node.id in self.module.classes:
+            if (node.id in self.module.classes and
+                    name_scope(node, self.types) in (None, 'global')):
                 return self.module.classes[node.id]
-            context = []
-            if self.current_class:
-                context.extend(self.current_class.full_name)
-            if self.current_function is not None:
-                context.append(self.current_function.name)
-            context.extend(self.current_scopes)
-            type, alts = self.module.get_type(context, node.id)
+            type, alts = self.module.get_type(self._type_context(), node.id)
             key = (node.lineno, node.col_offset)
             if alts and key in alts:
                 return self.convert_type(alts[key], node)
@@ -2091,12 +2071,7 @@ class Analyzer(ast.NodeVisitor):
             return union_of([self._member_type(type, node, receiver)
                              for type in receiver.case_types()])
         elif isinstance(node, ast.arg):
-            context = []
-            if self.current_class:
-                context.extend(self.current_class.full_name)
-            context.append(self.current_function.name)
-            context.extend(self.current_scopes)
-            type, _ = self.module.get_type(context, node.arg)
+            type, _ = self.module.get_type(self._type_context(), node.arg)
             return self.convert_type(type, node)
         elif (isinstance(node, ast.Call) and
               isinstance(node.func, ast.Name)):

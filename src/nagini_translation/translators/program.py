@@ -488,17 +488,10 @@ class ProgramTranslator(CommonTranslator):
             return bool(annotation) and not (
                 deferred or isStr(annotation) or isNameConstant(annotation))
 
-        def add_definition_deps(annotation: ast.expr) -> None:
-            # Each class the annotation names, which evaluating it reads.
-            for node in ast.walk(annotation):
-                if isinstance(node, (ast.Name, ast.Attribute)):
-                    target = self.get_target(node, ctx)
-                    if isinstance(target, PythonClass) and not target.interface:
-                        definition_deps.add((node, target, method.module))
-
         for arg in method.args.values():
             if arg.node and evaluated(arg.node.annotation):
-                add_definition_deps(arg.node.annotation)
+                definition_deps.update(
+                    self.named_class_deps(arg.node.annotation, method.module, ctx))
             if arg.default and not arg.default_factory:
                 ctx.current_function = DefinitionScope(arg.default)
                 stmt, expr = self.translate_expr(arg.default, ctx)
@@ -506,7 +499,8 @@ class ProgramTranslator(CommonTranslator):
                 if not stmt and expr:
                     arg.default_expr = expr
         if method.node and evaluated(method.node.returns):
-            add_definition_deps(method.node.returns)
+            definition_deps.update(
+                self.named_class_deps(method.node.returns, method.module, ctx))
 
 
     def _create_predefined_fields(self,
