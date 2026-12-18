@@ -142,13 +142,16 @@ class ProgramTranslator(CommonTranslator):
 
         return fields, functions, methods
 
-    def create_static_field_function(self, root: PythonVar,
-                                     classes: List[PythonClass],
-                                     ctx: Context) -> 'silver.ast.Function':
+    def create_static_field_functions(self, root: PythonVar,
+                                      classes: List[PythonClass],
+                                      ctx: Context) -> List['silver.ast.Function']:
         """
         Creates a function which represents a static field. The function takes
         a parameter which represents the class on which it is called, and has
-        postconditions defining its return value based on this parameter.
+        postconditions defining its return value based on this parameter: the
+        field's value, or, for a field that is assigned after its definition,
+        where its value is stored, a location of each definition (a function
+        without parameters, also created here).
 
         'root' must be the version of the field in the class that is highest in
         the inheritance hierarchy. 'classes' must be a list of classes that
@@ -159,35 +162,47 @@ class ProgramTranslator(CommonTranslator):
         position = self.to_position(root.node, ctx)
         info = self.no_info(ctx)
         posts = []
+        functions = []
         result = self.viper.Result(type, position, info)
         type_type = self.type_factory.type_type()
         type_decl = self.viper.LocalVarDecl('receiver', type_type, position,
                                             info)
         type_ref = self.viper.LocalVar('receiver', type_type, position, info)
-        if root.type.name not in PRIMITIVES:
+        if root.is_final and root.type.name not in PRIMITIVES:
             posts.append(self.type_check(result, root.type, position, ctx))
         # Iterate through all classes that 'inherit' or redefine this field
         for cls in classes:
             # Get their version (might be redefined or inherited).
             field = cls.get_static_field(root.name)
+            if field.cls is not cls:
+                # An instance of an inheriting class may have an attribute of
+                # its own of that name.
+                continue
             ctx.current_class = field.cls
             ctx.module = field.cls.module
-            # Compute the field value
-            ctx.current_function = DefinitionScope(field.value)
-            if cls.enum:
-                stmt, value = self.translate_expr(field.value, ctx, self.viper.Int)
-                value = self.viper.FuncApp(cls.name + '__box__', [value], position, info, self.viper.Ref)
-            else:
-                stmt, value = self.translate_expr(field.value, ctx)
-            ctx.current_function = None
-            if stmt:
-                raise InvalidProgramException('purity.violated', field.node)
             field_position = self.to_position(field.node, ctx)
+            if root.is_final:
+                # Compute the field value
+                ctx.current_function = DefinitionScope(field.value)
+                if cls.enum:
+                    stmt, value = self.translate_expr(field.value, ctx, self.viper.Int)
+                    value = self.viper.FuncApp(cls.name + '__box__', [value], position,
+                                               info, self.viper.Ref)
+                else:
+                    stmt, value = self.translate_expr(field.value, ctx)
+                ctx.current_function = None
+                if stmt:
+                    raise InvalidProgramException('purity.violated', field.node)
+            else:
+                name = field.cls.get_fresh_name(field.sil_name + '_location')
+                functions.append(self.viper.Function(name, [], type, [], [], None,
+                                                     field_position, info))
+                value = self.viper.FuncApp(name, [], field_position, info, type, [])
             # Create a postcondition of the form
             # receiver == cls ==> result == value
             has_value = self.viper.EqCmp(result, value, field_position, info)
             type_literal = self.type_factory.translate_type_literal(
-                field.cls, field_position, ctx)
+                field.cls, field_position, ctx, alias=type_ref)
             exact_type = self.viper.EqCmp(type_ref, type_literal, position,
                                           info)
             posts.append(self.viper.Implies(exact_type, has_value,
@@ -195,8 +210,9 @@ class ProgramTranslator(CommonTranslator):
         ctx.module = current_module
         ctx.current_class = None
         # Create a single function that represents all
-        return self.viper.Function(root.sil_name, [type_decl], type, [], posts,
-                                   None, position, info)
+        functions.append(self.viper.Function(root.sil_name, [type_decl], type, [], posts,
+                                             None, position, info))
+        return functions
 
     def create_global_var_function(self, var: PythonVar,
                                    ctx: Context) -> 'silver.ast.Function':
@@ -1442,8 +1458,7 @@ class ProgramTranslator(CommonTranslator):
                 ctx.current_class = None
 
         for root, classes in static_fields.items():
-            functions.append(self.create_static_field_function(root, classes,
-                                                               ctx))
+            functions.extend(self.create_static_field_functions(root, classes, ctx))
 
         # Second iteration over all modules: Translate everything else.
         for module in modules:

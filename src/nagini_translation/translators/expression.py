@@ -84,6 +84,9 @@ from math import isnan, isinf
 TAKES_IMPURE_ARGS = {}
 
 
+GENERIC_TYPE_VALUE = 'a parameterized generic type as a value'
+
+
 class ExpressionTranslator(CommonTranslator):
 
     def __init__(self, *args, **kwargs) -> None:
@@ -883,6 +886,9 @@ class ExpressionTranslator(CommonTranslator):
 
     def translate_Subscript(self, node: ast.Subscript,
                             ctx: Context) -> StmtsAndExpr:
+        value = self.get_target(node.value, ctx)
+        if isinstance(value, PythonClass) and value.type_vars:
+            raise UnsupportedException(node, GENERIC_TYPE_VALUE)
         target_type = self.get_type(node.value, ctx)
         target_stmt, target = self.translate_expr(node.value, ctx,
                                                   target_type=self.viper.Ref)
@@ -1017,6 +1023,8 @@ class ExpressionTranslator(CommonTranslator):
                                             FUNCTION_DOMAIN_NAME)
             return [], func
         else:
+            if isinstance(target, GenericType):
+                raise UnsupportedException(node, GENERIC_TYPE_VALUE)
             if isinstance(target, PythonType):
                 return [], self.type_factory.translate_type_literal(target,
                     self.to_position(node, ctx), ctx, node=node)
@@ -1108,6 +1116,10 @@ class ExpressionTranslator(CommonTranslator):
         field_type = self.translate_type(field.type, ctx)
 
         if isinstance(receiver, PythonType):
+            if isinstance(receiver, PythonClass) and receiver.type_vars:
+                # A field's value does not depend on the class's type arguments.
+                bounds = [var.bound for var in receiver.type_vars.values()]
+                receiver = GenericType(receiver, bounds)
             type_arg = self.type_factory.translate_type_literal(receiver,
                                                                 position, ctx)
         else:

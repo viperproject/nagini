@@ -81,7 +81,7 @@ class A:
         x.a = ObjectLock(x)
         x.a.acquire()
         x.b = -1
-        #:: ExpectedOutput(call.precondition:obligation_measure.non_positive)
+        #:: ExpectedOutput(call.precondition:assertion.false)
         self.quick_release(x)
 
     def timed_release_bounded_subzero(self, x: 'A') -> None:

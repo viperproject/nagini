@@ -459,6 +459,9 @@ class PythonType(metaclass=ABCMeta):
     def get_predicate(self, name: str) -> Optional['PythonMethod']:
         return self.python_class.get_predicate(name)
 
+    def get_static_field(self, name: str) -> Optional['PythonVar']:
+        return self.python_class.get_static_field(name)
+
     def get_contents(self, only_top: bool) -> Dict:
         return self.python_class.get_contents(only_top)
 
