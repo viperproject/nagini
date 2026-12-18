@@ -1089,6 +1089,20 @@ class UnionType(GenericType):
     def value_types(self, none_type: 'PythonClass') -> List[PythonType]:
         return ([none_type] if self.may_be_none() else []) + self.case_types()
 
+    def covering_args(self, none_type: 'PythonClass') -> List[PythonType]:
+        """
+        Its type arguments, ``none_type`` for None, but a repeated one and a class
+        another one extends: a union is the type of those. Generic types are only
+        compared for equality, as ``GenericType.issubtype`` does not map type
+        arguments through a subclass's bases.
+        """
+        args = [none_type if arg is None else arg for arg in self.type_args]
+        return [arg for i, arg in enumerate(args)
+                if arg not in args[:i] and
+                not (isinstance(arg, PythonClass) and
+                     any(isinstance(other, PythonClass) and other is not arg and
+                         arg.issubtype(other) for other in args))]
+
     def issubtype(self, other: PythonType) -> bool:
         """Whether each of its types is a subtype of ``other``."""
         if self.may_be_none() and not (

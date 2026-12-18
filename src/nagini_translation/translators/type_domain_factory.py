@@ -940,6 +940,17 @@ class TypeDomainFactory:
             return ctx.bound_type_vars[type.key]
         if type is None:
             type = ctx.module.global_module.classes['NoneType']
+        if isinstance(type, UnionType):
+            # A union one of its cases covers is that case, and must be the same
+            # term: the axioms take different terms for different types.
+            cases = type.covering_args(ctx.module.global_module.classes['NoneType'])
+            if len(cases) == 1:
+                return self.translate_type_literal(cases[0], position, ctx)
+            args = [self.translate_type_literal(case, position, ctx) for case in cases]
+            self.widest_union = max(self.widest_union, len(args))
+            return self.viper.DomainFuncApp('union_type_' + str(len(args)), args,
+                                            self.type_type(), position, info,
+                                            self.type_domain)
         args = []
         if isinstance(type, GenericType):
             for arg in type.type_args:
@@ -957,11 +968,6 @@ class TypeDomainFactory:
                     raise UnsupportedException(node, "Unsupported reference to generic type without type arguments.")
                 for index, arg in enumerate(type.type_vars):
                     args.append(self.get_type_arg(alias, type, index, ctx))
-        if isinstance(type, UnionType):
-            self.widest_union = max(self.widest_union, len(args))
-            return self.viper.DomainFuncApp('union_type_' + str(len(args)), args,
-                                            self.type_type(), position, info,
-                                            self.type_domain)
         if type.python_class.name == TUPLE_TYPE:
             if isinstance(type, GenericType) and not type.exact_length:
                 seq_arg = args[0]
