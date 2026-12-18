@@ -32,6 +32,8 @@ from nagini_translation.lib.constants import (
     PSET_TYPE,
     RESULT_NAME,
     STRING_TYPE,
+    TUPLE_MAX_ARITY,
+    TUPLE_TYPE,
     VIPER_KEYWORDS,
 )
 from nagini_translation.lib.io_checkers import IOOperationBodyChecker
@@ -582,6 +584,11 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
         if self.superclass:
             return self.superclass.class_type_args()
         return {}
+
+    @property
+    def takes_type_args(self) -> bool:
+        """Whether a type of this class has type arguments: tuple's are its items'."""
+        return bool(self.type_vars) or self.name == TUPLE_TYPE
 
     @property
     def all_classes(self) -> OrderedDict[str, 'PythonClass']:
@@ -2168,6 +2175,17 @@ def subtype_of_union(type: PythonType, union: UnionType) -> bool:
     if type.python_class.name == 'NoneType' and union.may_be_none():
         return True
     return any(type.issubtype(case) for case in union.case_types())
+
+
+def tuple_type(tuple_class: PythonClass, items: List[PythonType]) -> GenericType:
+    """
+    The type of a tuple of items of the given types. Longer than the tuples
+    tuple.sil has constructors for, one of a single item type is a tuple of any
+    length of it (ExpressionTranslator.create_tuple).
+    """
+    if len(items) > TUPLE_MAX_ARITY and all(item == items[0] for item in items):
+        return GenericType(tuple_class, [items[0]], exact_length=False)
+    return GenericType(tuple_class, items)
 
 
 def union_of(types: List[PythonType]) -> PythonType:

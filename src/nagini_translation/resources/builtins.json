@@ -887,7 +887,7 @@
             "type": "tuple"
         },
         "__create__": {
-            "args": ["__prim__Seq", "__prim__Seq_type", "__prim__int"],
+            "args": ["__prim__Seq", "PyType", "__prim__int"],
             "type": "tuple"
         },
         "__create1__": {

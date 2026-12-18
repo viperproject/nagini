@@ -30,6 +30,7 @@ from nagini_translation.lib.constants import (
     SET_TYPE,
     STRING_TYPE,
     THREAD_DOMAIN,
+    TUPLE_MAX_ARITY,
     TUPLE_TYPE,
     TYPE_TYPE,
     UNARY_OPERATOR_FUNCTIONS,
@@ -49,6 +50,7 @@ from nagini_translation.lib.program_nodes import (
     PythonType,
     TypeVar,
     PythonVar,
+    tuple_type,
     type_text,
 )
 from nagini_translation.lib.typedefs import (
@@ -751,20 +753,25 @@ class ExpressionTranslator(CommonTranslator):
         """
         tuple_class = ctx.module.global_module.classes[TUPLE_TYPE]
         tuple_len = len(vals)
-        types = [self.get_tuple_type_arg(v, t, node, ctx)
-                 for (t, v) in zip(val_types, vals)]
-        if tuple_len > 9:
-            if len({t.name for t in val_types}) != 1:
-                raise UnsupportedException(node, "Tuples longer than 9 elements are only supported with a single element type.")
+        if tuple_len > TUPLE_MAX_ARITY:
+            if tuple_type(tuple_class, val_types).exact_length:
+                raise UnsupportedException(
+                    node, f'Tuples longer than {TUPLE_MAX_ARITY} elements are only '
+                          f'supported with a single element type.')
             refs = [self.to_ref(v, ctx) for v in vals]
             position = self.to_position(node, ctx)
             info = self.no_info(ctx)
+            # The items' common static type, not one item's own type.
+            elem_type = self.type_factory.translate_type_literal(
+                self.normalize_type(val_types[0], ctx), position, ctx)
             if self._is_constant_literal(node):
-                return self.viper.FuncApp(self._constant_tuple(refs, types[0], ctx), [],
+                return self.viper.FuncApp(self._constant_tuple(refs, elem_type, ctx), [],
                                           position, info, self.viper.Ref)
             return self.viper.FuncApp(self._long_tuple_constructor(tuple_len, ctx),
-                                      refs + [types[0], self.get_fresh_int_lit(ctx)],
+                                      refs + [elem_type, self.get_fresh_int_lit(ctx)],
                                       position, info, self.viper.Ref)
+        types = [self.get_tuple_type_arg(v, t, node, ctx)
+                 for (t, v) in zip(val_types, vals)]
         func_name = '__create' + str(tuple_len) + '__'
         args = vals + types
         # Also add a running integer s.t. other tuples with same contents are
@@ -795,7 +802,6 @@ class ExpressionTranslator(CommonTranslator):
         elem_type = self.viper.LocalVarDecl('t', tf.type_type(), pos, info)
         ctr = self.viper.LocalVarDecl('ctr', self.viper.Int, pos, info)
         result = self.viper.Result(ref, pos, info)
-        length = self.viper.IntLit(n, pos, info)
 
         def app(func, fargs, typ):
             return self.viper.FuncApp(func, fargs, pos, info, typ)
@@ -803,15 +809,7 @@ class ExpressionTranslator(CommonTranslator):
         pres = [self.viper.DomainFuncApp('issubtype', [tf.typeof(a.localVar(), ctx), elem_type.localVar()],
                                          self.viper.Bool, pos, info, tf.type_domain)
                 for a in args]
-        posts = [self.viper.NeCmp(result, self.viper.NullLit(pos, info), pos, info),
-                 self.viper.EqCmp(tf.typeof(result, ctx),
-                                  self.viper.DomainFuncApp('tuple_var', [elem_type.localVar()],
-                                                           tf.type_type(), pos, info, tf.type_domain),
-                                  pos, info),
-                 self.viper.EqCmp(app('tuple___len__', [result], self.viper.Int), length, pos, info),
-                 self.viper.EqCmp(self.viper.SeqLength(app('tuple___val__', [result],
-                                                           self.viper.SeqType(ref)), pos, info),
-                                  length, pos, info)]
+        posts = self._long_tuple_posts(result, elem_type.localVar(), n, ctx)
         posts += [self.viper.EqCmp(app('tuple___getitem__', [result, self.viper.IntLit(i, pos, info)], ref),
                                    a.localVar(), pos, info)
                   for i, a in enumerate(args)]
@@ -819,6 +817,28 @@ class ExpressionTranslator(CommonTranslator):
         ctx.tuple_constructors[name] = self.viper.Function(name, args + [elem_type, ctr], ref,
                                                            pres, posts, None, pos, info)
         return name
+
+    def _long_tuple_posts(self, result: Expr, elem_type: Expr, n: int,
+                          ctx: Context) -> List[Expr]:
+        """
+        What a generated function for a tuple of n items of type ``elem_type``
+        states besides its items: it is a variadic tuple of that type, a subtype
+        only, since tuples of other lengths are too, and its length is n.
+        """
+        pos = self.no_position(ctx)
+        info = self.no_info(ctx)
+        tf = self.type_factory
+        length = self.viper.IntLit(n, pos, info)
+        variadic = self.viper.DomainFuncApp('tuple_var', [elem_type], tf.type_type(),
+                                            pos, info, tf.type_domain)
+        values = self.viper.FuncApp('tuple___val__', [result], pos, info,
+                                    self.viper.SeqType(self.viper.Ref))
+        return [self.viper.NeCmp(result, self.viper.NullLit(pos, info), pos, info),
+                self.viper.DomainFuncApp('issubtype', [tf.typeof(result, ctx), variadic],
+                                         self.viper.Bool, pos, info, tf.type_domain),
+                self.viper.EqCmp(self.viper.FuncApp('tuple___len__', [result], pos, info,
+                                                    self.viper.Int), length, pos, info),
+                self.viper.EqCmp(self.viper.SeqLength(values, pos, info), length, pos, info)]
 
     @staticmethod
     def _is_constant_literal(node: ast.AST) -> bool:
@@ -840,7 +860,6 @@ class ExpressionTranslator(CommonTranslator):
         name, elem_name = stem + '__', stem + '_elem__'
         pos = self.no_position(ctx)
         info = self.no_info(ctx)
-        tf = self.type_factory
         ref = self.viper.Ref
 
         def lit(k):
@@ -870,17 +889,8 @@ class ExpressionTranslator(CommonTranslator):
             self.viper.Implies(in_range, self.viper.EqCmp(getitem_i, app(elem_name, [i.localVar()], ref),
                                                           pos, info), pos, info),
             pos, info)
-        posts = [self.viper.NeCmp(result, self.viper.NullLit(pos, info), pos, info),
-                 self.viper.EqCmp(tf.typeof(result, ctx),
-                                  self.viper.DomainFuncApp('tuple_var', [elem_type], tf.type_type(),
-                                                           pos, info, tf.type_domain),
-                                  pos, info),
-                 self.viper.EqCmp(app('tuple___len__', [result], self.viper.Int), lit(n), pos, info),
-                 self.viper.EqCmp(self.viper.SeqLength(app('tuple___val__', [result],
-                                                           self.viper.SeqType(ref)), pos, info),
-                                  lit(n), pos, info),
-                 elements,
-                 self.viper.DecreasesWildcard(None, pos, info)]
+        posts = self._long_tuple_posts(result, elem_type, n, ctx) + [
+            elements, self.viper.DecreasesWildcard(None, pos, info)]
         ctx.tuple_constructors[name] = self.viper.Function(name, [], ref, [], posts, None, pos, info)
         return name
 

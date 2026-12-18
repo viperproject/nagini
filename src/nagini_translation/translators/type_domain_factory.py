@@ -262,7 +262,7 @@ class TypeDomainFactory:
                                                       position, info, ctx)
         funcs = type_funcs
         axioms = [subtype_axiom] if subtype_axiom else []
-        if cls.type_vars or cls.name == TUPLE_TYPE:
+        if cls.takes_type_args:
             funcs.extend(self.create_arg_functions(cls, ctx))
             # create functions for type arguments
             axioms.extend(self.create_arg_axioms(cls, ctx))

@@ -455,6 +455,24 @@ class CallTranslator(CommonTranslator):
             stmts.append(self.viper.Inhale(seq_equal, position, info))
         return stmts, result_var
 
+    def _translate_tuple(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
+        """
+        tuple() of nothing, or of an iterable: the tuple of the elements iterating
+        over the iterable gives (resolver._tuple_call_type has their type).
+        """
+        tuple_class = ctx.module.global_module.classes[TUPLE_TYPE]
+        if not node.args:
+            return [], self.get_function_call(tuple_class, '__create0__', [], [],
+                                              node, ctx)
+        stmt, arg, arg_type = self.translate_without_none(node.args[0], node, ctx)
+        values, _ = self.get_sequence(arg_type, arg, None, node, ctx)
+        item_type = self.get_type(node, ctx).type_args[0]
+        type_lit = self.type_factory.translate_type_literal(
+            item_type, self.to_position(node, ctx), ctx)
+        args = [values, type_lit, self.get_fresh_int_lit(ctx)]
+        return stmt, self.get_function_call(tuple_class, '__create__', args,
+                                            [None] * len(args), node, ctx)
+
     def _translate_default_factory(self, arg, node: ast.AST,
                                    ctx: Context) -> Tuple[List, Expr, PythonType]:
         """Translates a default_factory for a dataclass field argument."""
@@ -699,6 +717,8 @@ class CallTranslator(CommonTranslator):
             return self._translate_set(node, ctx)
         elif func_name == 'list':
             return self._translate_list(node, ctx)
+        elif func_name == TUPLE_TYPE:
+            return self._translate_tuple(node, ctx)
         elif func_name == 'range':
             return self._translate_range(node, ctx)
         elif func_name == 'enumerate':

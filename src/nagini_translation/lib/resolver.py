@@ -47,6 +47,7 @@ from nagini_translation.lib.program_nodes import (
     PythonNode,
     PythonType,
     PythonVarBase,
+    tuple_type,
     type_text,
     TypeVar,
     union_of,
@@ -350,20 +351,9 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
         if isinstance(target, (PythonType, PythonModule)):
             if (isinstance(node, ast.Call) and
                     isinstance(target, PythonClass) and
-                    target.type_vars):
-                # This is a call to a constructor of a generic class; it's not
-                # enough to just return the class, we need the entire type with
-                # type arguments, which mypy inferred from the arguments and
-                # the context.
-                recorded = _recorded_type(node, module)
-                if recorded is not None:
-                    return recorded
-                if (target.name in (PSEQ_TYPE, PSET_TYPE, PMSET_TYPE) and
-                          isinstance(node, ast.Call) and node.args):
-                    arg_types = [get_type(arg, containers, container)
-                                 for arg in node.args]
-                    return GenericType(target, [common_supertype(arg_types)])
-                raise InvalidProgramException(node, 'generic.constructor.without.type')
+                    target.takes_type_args):
+                return _generic_constructor_type(node, target, module, containers,
+                                                 container)
             if isinstance(node, ast.Call) or isinstance(target, PythonModule):
                 # Only a reference to a class is a class object. A call yields
                 # whatever the call returns, and a module is not a type at all,
@@ -404,17 +394,10 @@ def _do_get_type(node: ast.AST, containers: List[ContainerInterface],
             return module.global_module.classes[FLOAT_TYPE]
     elif isinstance(node, ast.Tuple):
         typ = _recorded_type(node, module)
-        args = (typ.type_args if typ is not None else
-                [get_type(arg, containers, container) for arg in node.elts])
-        if len(args) > 9 and len({a.name for a in args}) == 1:
-            # Beyond the fixed arities a homogeneous literal is translated as a
-            # variadic tuple (ExpressionTranslator.create_tuple).
-            return GenericType(module.global_module.classes[TUPLE_TYPE], [args[0]],
-                               exact_length=False)
         if typ is not None:
             return typ
-        return GenericType(module.global_module.classes[TUPLE_TYPE],
-                           args)
+        return tuple_type(module.global_module.classes[TUPLE_TYPE],
+                          [get_type(arg, containers, container) for arg in node.elts])
     elif isinstance(node, ast.Subscript):
         return get_subscript_type(node, module, containers, container)
     elif isStr(node):
@@ -521,6 +504,46 @@ def _get_collection_literal_type(node: ast.AST, arg_fields: List[str],
                        args)
 
 
+def _generic_constructor_type(node: ast.Call, cls: PythonClass, module: PythonModule,
+                              containers: List[ContainerInterface],
+                              container: PythonNode) -> PythonType:
+    """
+    The type of ``node``, a call of the constructor of ``cls``, a class whose types
+    have type arguments: the one mypy inferred from the arguments and the context,
+    but for tuple().
+    """
+    if cls.name == TUPLE_TYPE:
+        return _tuple_call_type(node, cls, module, containers, container)
+    recorded = _recorded_type(node, module)
+    if recorded is not None:
+        return recorded
+    if cls.name in (PSEQ_TYPE, PSET_TYPE, PMSET_TYPE) and node.args:
+        arg_types = [get_type(arg, containers, container) for arg in node.args]
+        return GenericType(cls, [common_supertype(arg_types)])
+    raise InvalidProgramException(node, 'generic.constructor.without.type')
+
+
+def _tuple_call_type(node: ast.Call, tuple_class: PythonClass, module: PythonModule,
+                     containers: List[ContainerInterface],
+                     container: PythonNode) -> Optional[GenericType]:
+    """
+    The type of ``node``, a call of tuple(): a tuple of any length of what
+    iterating over its argument gives (CallTranslator._translate_tuple), the
+    element type Nagini checks the argument to have, rather than the one mypy
+    infers from the context; the empty tuple's without an argument.
+    """
+    if not node.args:
+        return GenericType(tuple_class, [])
+    arg_type = get_type(node.args[0], containers, container)
+    if arg_type is None:
+        # The argument refers to something unknown, which its translation reports.
+        return None
+    if isinstance(arg_type, UnionType) and arg_type.may_be_none():
+        arg_type = arg_type.non_none()
+    return GenericType(tuple_class, [get_iteration_type(arg_type, module, node)],
+                       exact_length=False)
+
+
 def _get_call_type(node: ast.Call, module: PythonModule,
                    current_function: PythonMethod,
                    containers: List[ContainerInterface],
@@ -538,21 +561,9 @@ def _get_call_type(node: ast.Call, module: PythonModule,
         receiver = _receiver_type(node, call_target, containers, container)
         if receiver is not None:
             return access_type(call_target, node, receiver, module)
-    if (isinstance(call_target, PythonClass) and
-            call_target.type_vars):
-        # This is a call to a constructor of a generic class; it's not
-        # enough to just return the class, we need the entire type with
-        # type arguments, which mypy inferred from the arguments and the
-        # context.
-        recorded = _recorded_type(node, module)
-        if recorded is not None:
-            return recorded
-        if (call_target.name in (PSEQ_TYPE, PSET_TYPE, PMSET_TYPE) and
-                node.args):
-            arg_types = [get_type(arg, containers, container)
-                         for arg in node.args]
-            return GenericType(call_target, [common_supertype(arg_types)])
-        raise InvalidProgramException(node, 'generic.constructor.without.type')
+    if isinstance(call_target, PythonClass) and call_target.takes_type_args:
+        return _generic_constructor_type(node, call_target, module, containers,
+                                         container)
     if isinstance(call_target, PythonType):
         # constructor call
         return call_target
@@ -886,7 +897,8 @@ def _element_type(value_type: PythonType, module: PythonModule,
     elif value_type.get_func_or_method('__getitem__'):
         return member_type(value_type.get_func_or_method('__getitem__'), value_type, node)
     else:
-        raise UnsupportedException(node)
+        raise UnsupportedException(
+            node, 'the elements of a value of type {}'.format(type_text(value_type)))
 
 
 def _type_arg(value_type: PythonType, index: int, node: ast.AST) -> PythonType:

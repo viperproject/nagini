@@ -57,6 +57,7 @@ from nagini_translation.lib.program_nodes import (
     PythonVar,
     PythonMethod,
     same_in_cases,
+    tuple_type,
     TypeVar,
     union_of,
     UnionType,
@@ -1834,8 +1835,7 @@ class Analyzer(ast.NodeVisitor):
             # Regular tuple handling without falling back
             args = [self.convert_type(arg_type, node, bound_type_vars)
                     for arg_type in mypy_type.items]
-            result = GenericType(self.module.global_module.classes[TUPLE_TYPE],
-                                 args)
+            result = tuple_type(self.module.global_module.classes[TUPLE_TYPE], args)
         elif self.types.is_union_type(mypy_type):
             return self._convert_union_type(mypy_type, node, bound_type_vars)
         elif self.types.is_type_var(mypy_type):

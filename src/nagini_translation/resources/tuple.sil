@@ -16,6 +16,12 @@ function tuple___create0__(): Ref
     ensures tuple_args(typeof(result)) == Seq[PyType]()
     ensures tuple___val__(result) == Seq[Ref]()
 
+function tuple___create__(values: Seq[Ref], t: PyType, ctr: Int): Ref
+    decreases _
+    ensures result != null
+    ensures issubtype(typeof(result), tuple_var(t))
+    ensures tuple___val__(result) == values
+
 function tuple___create1__(arg0 : Ref, t0: PyType, ctr: Int): Ref
     decreases _
     requires issubtype(typeof(arg0), t0)

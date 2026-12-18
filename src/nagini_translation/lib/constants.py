@@ -29,6 +29,7 @@ BUILTINS = ['cast',
             'range',
             'type',
             'list',
+            'tuple',
             'enumerate',
             'bytearray',
             'bytes',
@@ -353,6 +354,9 @@ BOOL_TYPE = 'bool'
 
 ELLIPSIS_TYPE = 'EllipsisType'
 TYPE_TYPE = 'type'
+
+# The largest arity of tuple.sil's tuple constructors.
+TUPLE_MAX_ARITY = 9
 
 # Type constructors whose type arguments are covariant rather than invariant:
 # Tuple[A, B] and Type[C] both accept subtypes in argument position.
