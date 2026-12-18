@@ -59,3 +59,11 @@ def test_set_ToSeq() -> None:
     Assert(5 in b)
     #:: ExpectedOutput(assert.failed:assertion.false)
     Assert(2 in b)
+
+def test_tuple_ToSeq() -> None:
+    t = (1, "a")
+    s = ToSeq(t)
+    Assert(len(s) == 2)
+    Assert(isinstance(s[1], str))
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    Assert(isinstance(s[1], int))

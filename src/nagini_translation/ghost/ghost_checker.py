@@ -26,6 +26,7 @@ from nagini_translation.lib.context import Context
 from collections import OrderedDict
 from nagini_translation.lib.resolver import get_target as do_get_target
 from nagini_translation.lib.resolver import get_type as do_get_type
+from nagini_translation.lib.resolver import lookup_scopes, name_scope
 from nagini_translation.lib.util import (
     get_func_name,
     construct_lambda_prefix,
@@ -33,7 +34,7 @@ from nagini_translation.lib.util import (
     UnsupportedException,
 )
 
-annotation_t = Union[ast.Name, ast.Constant, ast.Attribute, ast.Subscript]
+annotation_t = Union[ast.Name, ast.Constant, ast.Attribute, ast.Subscript, ast.BinOp]
 
 ALL_CONTRACT_ELEMS = (CONTRACT_FUNCS + CONTRACT_WRAPPER_FUNCS +
                         IO_CONTRACT_FUNCS + IO_OPERATION_PROPERTY_FUNCS +
@@ -237,7 +238,8 @@ class GhostChecker(ast.NodeVisitor):
         # i.e. ghost classes only have explicit ghost bases (and the implicit object base).
         object_class = self.global_module.classes[OBJECT_TYPE]
         superclass = current_class.superclass
-        if not (superclass is object_class or
+        defines_adt = current_class.is_adt and current_class.is_defining_adt
+        if not (superclass is object_class or defines_adt or
                 self.is_ghost(superclass) == current_class.is_ghost):
             raise InvalidProgramException(node, "invalid.ghost.classDef")
 
@@ -277,7 +279,10 @@ class GhostChecker(ast.NodeVisitor):
 
         if current_function is None:
             raise InvalidProgramException(node, 'invalid.ghost.functionDef', f"Couldn't correctly resolve function {node.name}")
-        
+        if current_function.node is None:
+            # Resolved to a builtin function that this definition fails to override.
+            raise InvalidProgramException(node, 'invalid.override')
+
         self.ctx.current_function = current_function
         old_ghost_ctx = self.in_ghost_ctx
         self.in_ghost_ctx = current_function.is_ghost
@@ -736,38 +741,51 @@ class GhostChecker(ast.NodeVisitor):
                 return self.is_ghost_type(target.classes.get(ann.attr))
             raise InvalidProgramException(ann, 'invalid.ghost.annotation',
                                           "Couldn't correctly resolve module of annotation.")
+        elif isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):
+            # X | Y, checked like Union[X, Y].
+            alternatives = [ann]
+            while isinstance(alternatives[0], ast.BinOp) and isinstance(alternatives[0].op, ast.BitOr):
+                alternatives[:1] = [alternatives[0].left, alternatives[0].right]
+            return self.check_annotations(ann, alternatives)
         else:
+            if isinstance(ann, ast.List):
+                raise UnsupportedException(ann, 'Callable type with a parameter list')
             assert isinstance(ann, ast.Subscript), f"Unexpected type of {type(ann)}"
             # A generic ghost type, e.g. PSeq[int], is ghost no matter what its
             # type arguments are.
             if isinstance(ann.value, (ast.Name, ast.Constant, ast.Attribute)) and \
                     self.check_annotation(ann.value):
                 return True
-            if isinstance(ann.slice, (ast.Name, ast.Constant, ast.Subscript, ast.Attribute)):
-                return self.check_annotation(ann.slice)
-            assert isinstance(ann.slice, (ast.Tuple, ast.List)), f"Unexpected type of {type(ann.slice)}"
-            sub_anns = ann.slice.elts
-            if not sub_anns:
-                # The empty tuple type, Tuple[()]. There are no type arguments,
-                # so nothing here can make the annotation ghost.
-                return False
-            if len(sub_anns) == 1:
-                return self.check_annotation(sub_anns[0])
+            if isinstance(ann.slice, (ast.Tuple, ast.List)):
+                return self.check_annotations(ann, ann.slice.elts)
+            return self.check_annotation(ann.slice)
 
-            if isinstance(sub_anns[0], ast.Constant) and sub_anns[0].value is None:
-                start_idx = 1
-            else:
-                start_idx = 0
-            fst = self.check_annotation(sub_anns[start_idx])
-            for idx in range(start_idx+1, len(sub_anns)):
-                sub_ann = sub_anns[idx]
-                if isinstance(sub_ann, ast.Constant) and sub_ann.value is None:
-                    # We ignore None and assume there is at least one other value in the subscript
-                    continue
-                next = self.check_annotation(sub_ann)
-                if fst != next:
-                    raise InvalidProgramException(ann, 'invalid.ghost.annotation')
-            return fst
+    def check_annotations(self, ann: annotation_t, sub_anns: List[annotation_t]) -> bool:
+        """
+        Checks the type arguments of the annotation, or the alternatives of a
+        union: all of them have to agree on being ghost.
+        """
+        if not sub_anns:
+            # The empty tuple type, Tuple[()]. There are no type arguments,
+            # so nothing here can make the annotation ghost.
+            return False
+        if len(sub_anns) == 1:
+            return self.check_annotation(sub_anns[0])
+
+        if isinstance(sub_anns[0], ast.Constant) and sub_anns[0].value is None:
+            start_idx = 1
+        else:
+            start_idx = 0
+        fst = self.check_annotation(sub_anns[start_idx])
+        for idx in range(start_idx+1, len(sub_anns)):
+            sub_ann = sub_anns[idx]
+            if isinstance(sub_ann, ast.Constant) and sub_ann.value is None:
+                # We ignore None and assume there is at least one other value in the subscript
+                continue
+            next = self.check_annotation(sub_ann)
+            if fst != next:
+                raise InvalidProgramException(ann, 'invalid.ghost.annotation')
+        return fst
 
     def is_ghost_name(self, name: str) -> bool:
         """
@@ -784,9 +802,9 @@ class GhostChecker(ast.NodeVisitor):
         modules.extend(self.current_module.get_included_modules(()))
         modules.append(self.global_module)
         for module in modules:
-            cls = getattr(module, 'classes', {}).get(name)
-            if cls is not None:
-                return cls
+            classes = getattr(module, 'classes', {})
+            if name in classes:
+                return classes[name]
         return None
 
     def get_mixed_return_parts(self, ann: Optional[annotation_t]
@@ -835,8 +853,8 @@ class GhostChecker(ast.NodeVisitor):
 
     def check_call(self, call: ast.Call) -> Tuple[bool, return_info_t]:
         """
-        Checks whether the call is valid in regards to ghost information. We also set the 'is_ghost', 'contains_ghost'
-        and a 'is_pure' flag on the Call node.
+        Checks whether the call is valid in regards to ghost information. We also set the 'is_ghost' and
+        'contains_ghost' flags on the Call node, and on a regular call an 'is_pure' flag.
 
         If the call is valid, we return whether the called function is ghost.
         If the function is regular, we additionally return the ghost information
@@ -878,10 +896,9 @@ class GhostChecker(ast.NodeVisitor):
             called_type = self.get_type(call.func.value, self.ctx)
             if isinstance(called_type, PythonClass) and called_type.name in THREADING:
                 return self._check_thread_call(call)
-            elif isinstance(called_type, UnionType):
-                types = [t for t in called_type.get_types() if t is not None]
+            elif isinstance(called_type, UnionType) and called_type.splits():
                 funcs = [t.get_func_or_method(func_name) or t.get_predicate(func_name)
-                         for t in types]
+                         for t in called_type.receiver_types(func_name, call)]
                 if not funcs or None in funcs:
                     raise InvalidProgramException(call, 'invalid.ghost.call', f"Cannot resolve {func_name} of all possible types.")
                 if not self.only_equivalent_signatures(funcs):
@@ -921,11 +938,12 @@ class GhostChecker(ast.NodeVisitor):
                 curr_cls = curr_cls.superclass
             if init is None:
                 # Empty object init
-                res = self.is_ghost(called_func) or self.in_ghost_ctx or is_receiver_ghost
-                call.is_ghost = res
-                call.contains_ghost = res
+                if self.is_ghost(called_func) or self.in_ghost_ctx or is_receiver_ghost:
+                    return self._check_ghost_func(call)
+                call.is_ghost = False
+                call.contains_ghost = self._args_contain_ghost(call)
                 call.is_pure = True
-                return res, None
+                return False, None
             # Constructor calls return an instance of the class, not the result
             # of __init__, so we remember the ghost information of the class here.
             is_class_ghost = self.is_ghost(called_func)
@@ -1047,25 +1065,32 @@ class GhostChecker(ast.NodeVisitor):
                 contains_ghost = True
 
         call.is_ghost = False
-        call.contains_ghost = contains_ghost
+        call.contains_ghost = contains_ghost or self._args_contain_ghost(call)
 
         return False, self.get_return_info(called_func)
+
+    @staticmethod
+    def _args_contain_ghost(call: ast.Call) -> bool:
+        """
+        Whether a regular argument of the call contains ghost code, e.g. the
+        predicate of an Unfolding around a regular value, which the extractor
+        must then erase inside the call.
+        """
+        return any(getattr(arg, 'contains_ghost', False)
+                   for arg in list(call.args) + [kw.value for kw in call.keywords])
 
     def _check_thread_call(self, call: ast.Call) -> Tuple[bool, return_info_t]:
         """
         Handles calls of the methods of Thread objects, which Nagini translates
         specially. Their arguments must all be regular.
         """
-        contains_ghost = False
-        arguments = list(call.args) + [kw.value for kw in call.keywords]
-        for argument in arguments:
+        for argument in list(call.args) + [kw.value for kw in call.keywords]:
             if self.is_ghost(argument):
                 raise InvalidProgramException(
                     call, 'invalid.ghost.call',
                     "Threads cannot be used with ghost values.")
-            contains_ghost = contains_ghost or argument.contains_ghost
         call.is_ghost = False
-        call.contains_ghost = contains_ghost
+        call.contains_ghost = self._args_contain_ghost(call)
         call.is_pure = False
         return False, None
 
@@ -1094,7 +1119,7 @@ class GhostChecker(ast.NodeVisitor):
         for kw in call.keywords:
             is_func_ghost = self.is_ghost(kw.value) or is_func_ghost
         call.is_ghost = is_func_ghost
-        call.contains_ghost = is_func_ghost
+        call.contains_ghost = is_func_ghost or self._args_contain_ghost(call)
         call.is_pure = True
         return is_func_ghost, None
 
@@ -1150,10 +1175,13 @@ class GhostChecker(ast.NodeVisitor):
         is_e2_ghost = self.is_ghost(e2)
 
         is_conversion = not is_e1_ghost and is_e2_ghost
-        is_e1_impure_call = isinstance(e1, ast.Call) and not e1.is_pure
-        if allow_conversion and is_conversion and isinstance(e1, ast.AST) and not is_e1_impure_call:
-            e1.is_ghost = True
-            e1.contains_ghost = True
+        if allow_conversion and is_conversion and isinstance(e1, ast.AST):
+            if not isinstance(e1, ast.Call):
+                e1.is_ghost = True
+                e1.contains_ghost = True
+            elif e1.is_pure:
+                # Removed with its arguments, whereas an impure call is kept.
+                self._check_ghost_func(e1)
 
         may_assign = (allow_conversion and is_conversion) or (is_e1_ghost == is_e2_ghost)
         in_this_ctx = (not self.in_ghost_ctx) or is_e2_ghost
@@ -1235,7 +1263,7 @@ class GhostChecker(ast.NodeVisitor):
         elif isinstance(expr, ast.Lambda):
             old_ctx = self.in_ghost_ctx
             self.in_ghost_ctx = True
-            self.check_for_call(expr.value)
+            self.check_for_call(expr.body)
             self.in_ghost_ctx = old_ctx
 
             items = []
@@ -1326,7 +1354,9 @@ class GhostChecker(ast.NodeVisitor):
             res = self.is_ghost(expr.value)
         elif isinstance(expr, ast.Name):
             items = []
-            if self.is_ghost_name(expr.id):
+            if name_scope(expr, self.current_module.types) == 'local':
+                res = self.resolve_target_ghost(expr)
+            elif self.is_ghost_name(expr.id):
                 res = True
             elif expr.id in self.current_module.type_vars:
                 res = False
@@ -1373,32 +1403,13 @@ class GhostChecker(ast.NodeVisitor):
         return sub.value.id if isinstance(sub.value, ast.Name) else None
 
     def get_target(self, node: ast.AST, ctx: Context) -> Optional[PythonNode]:
-        container = ctx.actual_function if ctx.actual_function else ctx.module
-        containers = [ctx]
-        if ctx.current_class:
-            containers.append(ctx.current_class)
-        if isinstance(container, (PythonMethod, PythonIOOperation)):
-            containers.append(container)
-            containers.extend(container.module.get_included_modules())
-        else:
-            # Assume module
-            containers.extend(container.get_included_modules(()))
-        result = do_get_target(node, containers, container)
-        return result
+        containers, container = lookup_scopes(ctx)
+        return do_get_target(node, containers, container)
 
     def get_type(self, node: ast.AST, ctx: Context) -> Optional[PythonType]:
         """
         Returns the type of the expression represented by node as a PythonType,
         or None if the type is void.
         """
-        container = ctx.actual_function if ctx.actual_function else ctx.module
-        containers = [ctx]
-        if ctx.current_class:
-            containers.append(ctx.current_class)
-        if isinstance(container, (PythonMethod, PythonIOOperation)):
-            containers.append(container)
-            containers.extend(container.module.get_included_modules())
-        else:
-            # Assume module
-            containers.extend(container.get_included_modules())
+        containers, container = lookup_scopes(ctx)
         return do_get_type(node, containers, container)

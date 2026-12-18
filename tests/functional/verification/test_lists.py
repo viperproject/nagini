@@ -213,6 +213,15 @@ def test_copy() -> None:
     assert mylist2[1] is super3
 
 
+def test_clear() -> None:
+    mylist = [Super()]
+    mylist.clear()
+    assert len(mylist) == 0
+    mylist.append(Super())
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert len(mylist) == 0
+
+
 def test_remove() -> None:
     super1 = Super()
     super2 = Super()
@@ -256,6 +265,34 @@ def test_eq2() -> None:
     l2.append(4)
     #:: ExpectedOutput(assert.failed:assertion.false)
     assert l1 == l2
+
+
+class Entry:
+    def __init__(self, item: int) -> None:
+        self.item = item
+        Ensures(Acc(self.item) and self.item == item)
+
+    @Pure
+    def get(self) -> int:
+        Requires(Acc(self.item))
+        return self.item
+
+
+def test_pop_result() -> None:
+    entries = [Entry(1), Entry(2), Entry(3)]
+    assert entries.pop().item == 3
+    assert entries.pop().get() == 2
+    xs = [1, 2]
+    assert xs.pop() + 1 == 3
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert entries.pop().item == 2
+
+
+def test_unpack_list(xs: List[int]) -> None:
+    Requires(Acc(list_pred(xs)) and len(xs) == 2)
+    a, b = list(xs)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert False
 
 # TODO
 # def test_index_to_elem(l: list[int]) -> None:

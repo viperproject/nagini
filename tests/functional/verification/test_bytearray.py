@@ -2,6 +2,7 @@
 # http://creativecommons.org/publicdomain/zero/1.0/
 
 from nagini_contracts.contracts import *
+from typing import List
 
 
 def test_bytearray_constr() -> None:
@@ -148,7 +149,73 @@ def test_byterray_extend() -> None:
     
     #:: ExpectedOutput(assert.failed:assertion.false)
     assert a[3] == 8
-    
+
+def test_bytearray_extend_other() -> None:
+    a = bytearray([1])
+    a.extend(b"\x02\x03")
+    assert len(a) == 3 and a[2] == 3
+    a.extend([4])
+    assert a[3] == 4
+    a.extend(a)
+    assert len(a) == 8 and a[7] == 4
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert a[4] == 2
+
+def test_bytearray_extend_list_bounds() -> None:
+    a = bytearray()
+    #:: ExpectedOutput(call.precondition:assertion.false)
+    a.extend([1, 256])
+
+def test_bytearray_bool_elements() -> None:
+    a = bytearray([True])
+    a.extend([True])
+    assert a[0] == 1 and a[1] == 1
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert False
+
+def test_bytearray_extend_list(l: List[int]) -> None:
+    Requires(list_pred(l))
+    Requires(Forall(int, lambda i: Implies(0 <= i and i < len(l), 0 <= l[i] and l[i] < 256)))
+    a = bytearray([1])
+    a.extend([])
+    a.extend(l)
+    assert len(a) == 1 + len(l)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert len(l) == 0
+
+def test_bytearray_add() -> None:
+    a = bytearray([1])
+    b = a + b"\x02"
+    c = a + bytearray([3])
+    d = b"\x00" + a
+    assert len(a) == 1
+    assert len(b) == 2 and b[1] == 2
+    assert len(c) == 2 and c[1] == 3
+    assert len(d) == 2 and d[1] == 1 and isinstance(d, bytes)
+    a += b"\x04"
+    a += a
+    assert len(a) == 4 and a[2] == 1 and a[3] == 4
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert a[0] == 4
+
+def test_bytearray_constr_bytes() -> None:
+    a = bytearray(b"\x02\x03")
+    assert len(a) == 2 and a[1] == 3
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert 4 in a
+
+def test_bytearray_contains_bounds() -> None:
+    a = bytearray([1])
+    #:: ExpectedOutput(application.precondition:assertion.false)
+    found = 256 in a
+
+def test_bytearray_clear() -> None:
+    a = bytearray([1, 2])
+    a.clear()
+    assert len(a) == 0
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert 1 in a
+
 def test_bytearray_reverse() -> None:
     a = bytearray([2,3,4])
     a.reverse()

@@ -6,6 +6,8 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
 import ast
+import json
+import os
 
 DEFAULT_CLIENT_SOCKET = "tcp://localhost:5555"
 # Bind to loopback only so the server is not reachable from the network.
@@ -19,6 +21,7 @@ BUILTINS = ['cast',
             'float',
             'isinstance',
             'bool',
+            'id',
             'len',
             'str',
             'set',
@@ -26,11 +29,15 @@ BUILTINS = ['cast',
             'range',
             'type',
             'list',
+            'tuple',
             'enumerate',
-            'bytearray']
+            'bytearray',
+            'bytes',
+            'pow']
 
 EXTENDABLE_BUILTINS = [
     'object',
+    'BaseException',
     'Exception',
     'BaseLock',
     'Lock',
@@ -40,7 +47,16 @@ EXTENDABLE_BUILTINS = [
 
 THREADING = ['Thread']
 
-BUILTIN_PREDICATES = ['list_pred', 'set_pred', 'dict_pred', 'bytearray_pred', 'MayStart', 'ThreadPost']
+# The built-in predicates that stand for the permission to a field of the
+# library, with that field.
+BUILTIN_PREDICATE_FIELDS = {
+    'list_pred': 'list_acc',
+    'set_pred': 'set_acc',
+    'dict_pred': 'dict_acc',
+    'bytearray_pred': 'bytearray_acc',
+}
+
+BUILTIN_PREDICATES = list(BUILTIN_PREDICATE_FIELDS) + ['MayStart', 'ThreadPost']
 
 FUNCTION_DOMAIN_NAME = 'Function'
 
@@ -136,6 +152,9 @@ INTERNAL_NAMES = [
     SINGLE_NAME,
     '_is_single',
     '_is_combined',
+    '_ObjectId',
+    '_object_id',
+    '_object_id_inv',
     'm',     # the following are used in various
     'X',     # places in the resources/... files.
     'Y',
@@ -278,6 +297,7 @@ LEGAL_MAGIC_METHODS = {
 
     '__getitem__',
     '__setitem__',
+    '__contains__',
 
     '__iadd__',
     '__isub__',
@@ -314,8 +334,6 @@ PMSET_TYPE = 'PMultiset'
 
 TUPLE_TYPE = 'tuple'
 
-UNION_TYPE = 'Union'
-
 DICT_TYPE = 'dict'
 
 SET_TYPE = 'set'
@@ -336,6 +354,9 @@ BOOL_TYPE = 'bool'
 
 ELLIPSIS_TYPE = 'EllipsisType'
 TYPE_TYPE = 'type'
+
+# The largest arity of tuple.sil's tuple constructors.
+TUPLE_MAX_ARITY = 9
 
 # Type constructors whose type arguments are covariant rather than invariant:
 # Tuple[A, B] and Type[C] both accept subtypes in argument position.
@@ -381,7 +402,22 @@ MYPY_SUPERCLASSES = {
 
 EVAL_IO_SIGNATURE = ('eval_io', 'func', 'arg', 'result')
 
-IGNORED_IMPORTS = {'_importlib_modulespec',
+# Types of mypy that are represented by a built-in class in Nagini, with the
+# type arguments of the representation, as templates (Analyzer._template_type)
+# of the mypy type's.
+TYPE_ALIASES = {
+    # We cheat and represent type enumerate as a list of pairs.
+    'builtins.enumerate': (LIST_TYPE, [(TUPLE_TYPE, [INT_TYPE, 0])]),
+    # Nothing but int is supported as an index.
+    'typing.SupportsIndex': (INT_TYPE, []),
+    'typing_extensions.SupportsIndex': (INT_TYPE, []),
+    # What d.keys() and d.values() give.
+    '_collections_abc.dict_keys': (SET_TYPE, [0]),
+    '_collections_abc.dict_values': (LIST_TYPE, [1]),
+}
+
+IGNORED_IMPORTS = {'__future__',
+                   '_importlib_modulespec',
                    'abc',
                    'builtins',
                    'dataclasses',
@@ -398,6 +434,18 @@ IGNORED_IMPORTS = {'_importlib_modulespec',
                    'typing_extensions'
                    }
 
+with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'resources',
+                       'builtins.json')) as _builtins:
+    _NATIVE = json.load(_builtins)
+
+# The modules whose members are modeled in Silver, as builtins.json declares them under
+# `modules`: an import binds those members, and the module's own file is neither checked
+# nor translated.
+NATIVE_MODULES = frozenset(_NATIVE['modules'])
+
+# The classes builtins.json models.
+NATIVE_CLASSES = frozenset(_NATIVE) - {'global', 'modules'}
+
 IGNORED_MODULE_NAMES = {
     '_importlib_modulespec': [],
     'abc': [],
@@ -411,6 +459,21 @@ IGNORED_MODULE_NAMES = {
     'sys': [],
     'types': [],
     'typing': [],
+}
+
+COMPARISON_FUNCTIONS = {
+    ast.Eq: '__eq__',
+    ast.NotEq: '__ne__',
+    ast.Gt: '__gt__',
+    ast.GtE: '__ge__',
+    ast.Lt: '__lt__',
+    ast.LtE: '__le__',
+}
+
+UNARY_OPERATOR_FUNCTIONS = {
+    ast.UAdd: '__pos__',
+    ast.USub: '__neg__',
+    ast.Invert: '__invert__',
 }
 
 LEFT_OPERATOR_FUNCTIONS = {

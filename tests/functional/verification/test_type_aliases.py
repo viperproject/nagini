@@ -2,7 +2,7 @@
 # http://creativecommons.org/publicdomain/zero/1.0/
 
 from nagini_contracts.contracts import *
-from typing import List, Optional
+from typing import List, Optional, Tuple, TypeVar
 
 
 class A:
@@ -34,3 +34,25 @@ def m2() -> None:
     assert isinstance(a, A)
     #:: ExpectedOutput(assert.failed:assertion.false)
     assert isinstance(a, B)
+
+
+T = TypeVar('T')
+Pair = Tuple[T, int]
+Many = List[T]
+
+
+def make() -> Pair[str]:
+    Ensures(Result()[1] == 1)
+    return ("a", 1)
+
+
+def first(xs: Many[int]) -> int:
+    Requires(Acc(list_pred(xs)) and len(xs) > 0)
+    return xs[0]
+
+
+def generic_alias_client() -> None:
+    p = make()
+    assert p[1] == 1
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert p[1] == 2

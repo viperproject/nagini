@@ -13,7 +13,6 @@ from typing import List
 from nagini_translation.lib import silver_nodes as sil
 from nagini_translation.lib.config import obligation_config
 from nagini_translation.lib.constants import (
-    GET_ARG_FUNC,
     GET_METHOD_FUNC,
     GET_OLD_FUNC,
     JOINABLE_FUNC,
@@ -112,33 +111,6 @@ class ObligationMethodForkConstructor(StatementNodeConstructorBase):
             old_info = self.viper.And(old_info, func_val, self._position, self._info)
         return old_info
 
-    def _set_parameter_aliases(self, method: PythonMethod) -> List[Stmt]:
-        """
-        Sets var aliases in the context so that references to the parameters of this
-        method are translated to references to the respective getArg calls instead.
-        """
-        arg_vars = []
-        stmts = []
-        for index, arg in enumerate(method._args.values()):
-            arg_var = self._ctx.current_function.create_variable(
-                'thread_arg', arg.type, self._translator.translator)
-            arg_vars.append(arg_var)
-            index_lit = self.viper.IntLit(index, self._position, self._info)
-            arg_expr = self.viper.DomainFuncApp(GET_ARG_FUNC,
-                                                [self._thread, index_lit],
-                                                self.viper.Ref, self._position,
-                                                self._info, THREAD_DOMAIN)
-            stmts.append(self.viper.LocalVarAssign(arg_var.ref(),
-                                                   arg_expr,
-                                                   self._position, self._info))
-            type_info = self._translator.type_check(arg_var.ref(),
-                                                    arg.type, self._position,
-                                                    self._ctx)
-            stmts.append(self.viper.Inhale(type_info, self._position, self._info))
-        for index, name in enumerate(method._args):
-            self._ctx.set_alias(name, arg_vars[index])
-        return stmts
-
     def _add_precondition_exhales(self) -> None:
         """
         Creates statements that conditionally exhale the preconditions of the possible
@@ -161,36 +133,35 @@ class ObligationMethodForkConstructor(StatementNodeConstructorBase):
 
             stmts = []
 
-            # To prepare translating the thread precondition, create alias variables for
-            # each parameter and assign the argument values.
-            arg_stmts = self._set_parameter_aliases(method)
-            stmts.extend(arg_stmts)
+            # Translate the thread precondition in terms of the thread's arguments.
+            with self._translator.thread_target_context(method, self._thread,
+                                                        self._position,
+                                                        self._ctx) as arg_stmts:
+                stmts.extend(arg_stmts)
 
-            self._ctx.inlined_calls.append(method)
-            old_loop_stack = self._ctx.obligation_context._loop_stack
-            self._ctx.obligation_context._loop_stack = []
-            self._ctx.ignore_waitlevel_constraints = True
+                self._ctx.inlined_calls.append(method)
+                old_loop_stack = self._ctx.obligation_context._loop_stack
+                self._ctx.obligation_context._loop_stack = []
+                self._ctx.ignore_waitlevel_constraints = True
 
-            # Remember values of old expressions in postcondition.
-            old_info = self._remember_old_expressions(method, collector)
-            stmts.append(self.viper.Inhale(old_info, self._position, self._info))
+                # Remember values of old expressions in postcondition.
+                old_info = self._remember_old_expressions(method, collector)
+                stmts.append(self.viper.Inhale(old_info, self._position, self._info))
 
-            # Translate the actual precondition.
-            pre_assertion = self.viper.TrueLit(self._position, self._info)
-            for pre, _ in method.precondition:
-                _, pre_val = self._translator.translate_expr(pre, self._ctx, impure=True,
-                                                             target_type=self.viper.Bool)
-                pre_assertion = self.viper.And(pre_assertion, pre_val, self._position,
-                                               self._info)
-            stmts.append(self.viper.Exhale(pre_assertion.whenExhaling(), self._position,
-                                           self._info))
+                # Translate the actual precondition.
+                pre_assertion = self.viper.TrueLit(self._position, self._info)
+                for pre, _ in method.precondition:
+                    _, pre_val = self._translator.translate_expr(pre, self._ctx, impure=True,
+                                                                 target_type=self.viper.Bool)
+                    pre_assertion = self.viper.And(pre_assertion, pre_val, self._position,
+                                                   self._info)
+                stmts.append(self.viper.Exhale(pre_assertion.whenExhaling(), self._position,
+                                               self._info))
 
-            # Inhale join permission.
-            joinable = self._create_join_permission(method)
-            stmts.append(self.viper.Inhale(joinable, self._position, self._info))
+                # Inhale join permission.
+                joinable = self._create_join_permission(method)
+                stmts.append(self.viper.Inhale(joinable, self._position, self._info))
 
-            for name in method._args:
-                self._ctx.remove_alias(name)
             self._ctx.inlined_calls.pop()
             self._ctx.obligation_context._loop_stack = old_loop_stack
             self._ctx.ignore_waitlevel_constraints = False

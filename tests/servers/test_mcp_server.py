@@ -16,7 +16,11 @@ import pytest
 
 pytest.importorskip("mcp")
 
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.tools import Tool
+
 from nagini_translation import mcp_server
+from nagini_translation.lib import config
 
 
 _DIAG_KEYS = {"file", "startLine", "startCol", "endLine", "endCol", "severity",
@@ -34,7 +38,7 @@ def _tool_result_payload(result):
     raise AssertionError("no textual content in tool result")
 
 
-def _run_stdio_smoke(pass_file):
+def _run_stdio_smoke(pass_file, record_dir):
     """Drive the server as a real MCP client would: spawn it as a subprocess and
     talk to it over stdio. Returns (tool names, verify result, server stderr)."""
     from mcp import ClientSession, StdioServerParameters
@@ -42,7 +46,8 @@ def _run_stdio_smoke(pass_file):
 
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "nagini_translation.mcp_server", "--log", "WARNING"],
+        args=["-m", "nagini_translation.mcp_server", "--log", "WARNING",
+              "--record-dir", record_dir],
         # Inherit the parent environment so JAVA_HOME / jar paths reach the JVM,
         # just as an MCP client is expected to pass them through.
         env=dict(os.environ),
@@ -55,7 +60,8 @@ def _run_stdio_smoke(pass_file):
                 tools = await session.list_tools()
                 names = {tool.name for tool in tools.tools}
                 result = await asyncio.wait_for(
-                    session.call_tool("verify_file", {"path": pass_file}),
+                    session.call_tool("verify_file", {"path": pass_file},
+                                      meta={"client/callId": "call-1"}),
                     timeout=300)
                 return names, result
 
@@ -66,13 +72,13 @@ def _run_stdio_smoke(pass_file):
     return names, result, server_stderr
 
 
-def test_stdio_transport_end_to_end_and_clean_shutdown(pass_file):
+def test_stdio_transport_end_to_end_and_clean_shutdown(pass_file, tmp_path):
     # Integration smoke test over the actual stdio transport and process
     # lifecycle (the in-process tool-call tests below never exercise those).
     # Starts its own JVM/ViperServer, so it is skipped if that is unavailable.
     pytest.importorskip("mcp.client.stdio")
     try:
-        names, result, server_stderr = _run_stdio_smoke(pass_file)
+        names, result, server_stderr = _run_stdio_smoke(pass_file, str(tmp_path))
     except Exception as e:  # pragma: no cover - environment dependent
         pytest.skip("MCP stdio server could not be started: {}".format(e))
 
@@ -84,6 +90,10 @@ def test_stdio_transport_end_to_end_and_clean_shutdown(pass_file):
     payload = _tool_result_payload(result)
     assert payload["success"] is True
     assert payload["diagnostics"] == []
+
+    # The request's _meta is recorded with the attempt.
+    with open(tmp_path / "attempt-0001" / "meta.json") as f:
+        assert json.load(f)["requestMeta"] == {"client/callId": "call-1"}
 
     # Closing the client pipe shuts the server down cleanly; in particular it
     # must not trip the "I/O operation on closed file" flush error on exit.
@@ -146,6 +156,73 @@ def test_verify_snippet_inline_failure(service, fail_src):
     assert any("postcondition" in d["code"] for d in result["diagnostics"])
 
 
+def _full_and_plain(src):
+    """The one diagnostic of the snippet, with full and with plain diagnostics."""
+    [full] = asyncio.run(mcp_server.verify_snippet(src))["diagnostics"]
+    config.plain_diagnostics = True
+    try:
+        [plain] = asyncio.run(mcp_server.verify_snippet(src))["diagnostics"]
+    finally:
+        config.plain_diagnostics = False
+    assert plain["code"] == full["code"]
+    return full, plain
+
+
+def test_library_precondition_failure_reports_its_message_unless_plain(service):
+    mcp_server._service = service
+    full, plain = _full_and_plain(
+        "def f() -> None:\n"
+        "    l = [1, 2, 3]\n"
+        "    del l[-1]\n")
+    assert full["code"] == "call.precondition:assertion.false"
+    assert full["reason"] == "List index may be negative."
+    assert os.path.basename(full["reasonFile"]) == "list.sil"
+    assert plain["reason"] == ""
+
+
+def test_library_permission_failure_names_the_access_unless_plain(service):
+    mcp_server._service = service
+    full, plain = _full_and_plain(
+        "from typing import List\n"
+        "from nagini_contracts.contracts import *\n\n"
+        "def f(a: List[int], b: List[int]) -> None:\n"
+        "    Requires(Acc(list_pred(a)) and Acc(list_pred(b), 1/200))\n"
+        "    a.extend(b)\n")
+    assert full["code"] == "call.precondition:insufficient.permission"
+    assert full["reason"] == ("There might be insufficient permission: "
+                              "list_extend requires Acc(list_pred(other), 1/100).")
+    assert plain["reason"] == "There might be insufficient permission."
+
+
+def test_translation_error_in_an_imported_module_names_its_file(service, tmp_path):
+    mcp_server._service = service
+    helper = tmp_path / "helper.py"
+    helper.write_text(
+        "def total(xs: list[int]) -> int:\n"
+        "    s = 0\n\n\n"
+        "    async def inner() -> None:\n"
+        "        pass\n"
+        "    return s\n")
+    main = tmp_path / "main.py"
+    main.write_text(
+        "from helper import total\n\n\n"
+        "def main() -> int:\n"
+        "    return total([1])\n")
+    result = asyncio.run(mcp_server.verify_file(str(main), base_dir=str(tmp_path)))
+    [diag] = result["diagnostics"]
+    assert diag["code"] == "unsupported"
+    assert (diag["file"], diag["startLine"], diag["endLine"]) == (str(helper), 5, 6)
+
+
+def test_an_exception_group_is_unsupported(service):
+    mcp_server._service = service
+    result = asyncio.run(mcp_server.verify_snippet(
+        "def f() -> None:\n"
+        "    raise ExceptionGroup('', [ValueError()])\n"))
+    [diag] = result["diagnostics"]
+    assert (diag["code"], diag["message"]) == ("unsupported", "Not supported: exception groups")
+
+
 def test_flush_cache_and_cancel_are_callable(service):
     mcp_server._service = service
     assert mcp_server.flush_cache() == {"flushed": True}
@@ -195,6 +272,22 @@ def test_configure_reload_option_then_verify(service, pass_file, fail_file):
         service.reconfigure(int_bitops_size=original["intBitopsSize"])
 
 
+
+def test_configure_mypy_path_finds_imported_module(service, tmp_path):
+    mcp_server._service = service
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "on_path.py").write_text("def five() -> int:\n    return 5\n")
+    main = tmp_path / "main.py"
+    main.write_text("import on_path\n\n\ndef f() -> int:\n    return on_path.five()\n")
+    original = config.mypy_path
+    try:
+        assert mcp_server.configure({"mypyPath": str(lib)})["mypyPath"] == str(lib)
+        assert asyncio.run(mcp_server.verify_file(str(main)))["success"] is True
+    finally:
+        config.mypy_path = original
+
+
 _TOPLEVEL_ASSERT_SRC = (
     "from nagini_contracts.contracts import *\n\nassert False\n"
 )
@@ -239,3 +332,32 @@ def test_configure_disable_branch_conditions_via_tool(service):
     finally:
         service.reconfigure(
             disable_branch_conditions=original["disableBranchConditions"])
+
+
+def test_a_timeout_the_clients_limit_cannot_hold_is_refused(service, pass_src, monkeypatch):
+    monkeypatch.setenv(mcp_server.TOOL_TIMEOUT_ENV, "120000")  # 60 s with the hard-wall grace
+    call = lambda timeout: asyncio.run(
+        mcp_server.verify_snippet(pass_src, viper_args=["--timeout=%d" % timeout]))
+    with pytest.raises(ToolError, match="at most 60 seconds.*asks for 61"):
+        call(61)
+    with pytest.raises(ToolError, match="asks for no limit"):
+        call(0)
+    assert call(60)["success"]
+    assert asyncio.run(mcp_server.verify_snippet(pass_src))["success"]
+    config.plain_diagnostics = True
+    try:
+        assert call(61)["success"]
+    finally:
+        config.plain_diagnostics = False
+
+
+def test_plain_tools_hide_the_viper_level_parameters_and_take_them():
+    for tool in (mcp_server.verify_file, mcp_server.verify_method, mcp_server.verify_snippet):
+        full, plain = Tool.from_function(tool), Tool.from_function(mcp_server._plain_tool(tool))
+        assert set(plain.parameters["properties"]) == \
+            set(full.parameters["properties"]) - set(mcp_server.HIDDEN_PARAMS)
+        assert set(plain.fn_metadata.arg_model.model_fields) == \
+            set(full.fn_metadata.arg_model.model_fields)
+        assert not any(name in plain.description for name in mcp_server.HIDDEN_PARAMS)
+        assert "--timeout" not in plain.description
+    assert "--timeout" in mcp_server.verify_file.__doc__

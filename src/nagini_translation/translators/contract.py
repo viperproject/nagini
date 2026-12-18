@@ -11,11 +11,11 @@ import copy
 from nagini_contracts.contracts import CONTRACT_WRAPPER_FUNCS
 from nagini_translation.lib.constants import (
     BOOL_TYPE,
+    BUILTIN_PREDICATE_FIELDS,
     BUILTIN_PREDICATES,
     GET_ARG_FUNC,
     GET_OLD_FUNC,
     GLOBAL_VAR_FIELD,
-    INT_TYPE,
     FLOAT_TYPE,
     JOINABLE_FUNC,
     METHOD_ID_DOMAIN,
@@ -24,7 +24,8 @@ from nagini_translation.lib.constants import (
     PSEQ_TYPE,
     PBYTESEQ_TYPE,
     PSET_TYPE,
-    RANGE_TYPE,
+    SET_TYPE,
+    DICT_TYPE,
     BYTEARRAY_TYPE,
     BYTES_TYPE,
     THREAD_DOMAIN,
@@ -37,9 +38,8 @@ from nagini_translation.lib.program_nodes import (
     PythonMethod,
     PythonModule,
     PythonType,
-    UnionType,
-    toposort_classes,
-    chain_cond_exp,
+    same_in_cases,
+    union_of,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -47,6 +47,7 @@ from nagini_translation.lib.typedefs import (
     Stmt,
     StmtsAndExpr,
 )
+from nagini_translation.lib.resolver import member_type
 from nagini_translation.lib.util import (
     construct_lambda_prefix,
     find_loop_for_previous,
@@ -55,11 +56,12 @@ from nagini_translation.lib.util import (
     isStr,
     OldExpressionTransformer,
     pprint,
+    UNKNOWN_ELEMENT_TYPE,
     UnsupportedException,
 )
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 
 class ContractTranslator(CommonTranslator):
@@ -137,21 +139,16 @@ class ContractTranslator(CommonTranslator):
     def translate_builtin_predicate(self, node: ast.Call, perm: Expr,
                                     args: List[Expr], ctx: Context) -> Expr:
         name = node.func.id
-        seq_int = self.viper.SeqType(self.viper.Int)
-        seq_ref = self.viper.SeqType(self.viper.Ref)
-        set_ref = self.viper.SetType(self.viper.Ref)
-        map_ref_ref = self.viper.MapType(self.viper.Ref, self.viper.Ref)
         pos = self.to_position(node, ctx)
-        if name == 'list_pred':
-            # field list_acc : Seq[Ref]
-            return self._get_field_perm('list_acc', seq_ref, perm, args[0], pos, ctx)
-        elif name == 'set_pred':
-            # field set_acc : Set[Ref]
-            return self._get_field_perm('set_acc', set_ref, perm, args[0], pos, ctx)
-        elif name == 'dict_pred':
-            return self._get_field_perm('dict_acc', map_ref_ref, perm, args[0], pos, ctx)
-        elif name == 'bytearray_pred':
-            return self._get_field_perm('bytearray_acc', seq_int, perm, args[0], pos, ctx)
+        if name in BUILTIN_PREDICATE_FIELDS:
+            field_types = {
+                'list_pred': self.viper.SeqType(self.viper.Ref),
+                'set_pred': self.viper.SetType(self.viper.Ref),
+                'dict_pred': self.viper.MapType(self.viper.Ref, self.viper.Ref),
+                'bytearray_pred': self.viper.SeqType(self.viper.Int),
+            }
+            return self._get_field_perm(BUILTIN_PREDICATE_FIELDS[name], field_types[name],
+                                        perm, args[0], pos, ctx)
         elif name == 'MayStart':
             return self.translate_may_start(node, args, perm, ctx)
         elif name == 'ThreadPost':
@@ -226,9 +223,8 @@ class ContractTranslator(CommonTranslator):
             else:
                 rec_stmt, receiver = self.translate_expr(call.func.value, ctx)
                 assert not rec_stmt
-                receiver_class = self.get_type(call.func.value, ctx)
                 name = call.func.attr
-                pred = receiver_class.get_predicate(name)
+                pred = self.get_target(call.func, ctx)
                 args = [receiver] + args
         else:
             raise UnsupportedException(node)
@@ -251,6 +247,7 @@ class ContractTranslator(CommonTranslator):
         field = self.get_target(node.args[0], ctx)
         if not isinstance(field, PythonField):
             raise InvalidProgramException(node, 'invalid.acc')
+        self._check_heap_field(field, node, 'invalid.acc')
         stmt, field_acc = self.translate_expr(node.args[0], ctx)
         if stmt:
             raise InvalidProgramException(node, 'purity.violated')
@@ -258,6 +255,14 @@ class ContractTranslator(CommonTranslator):
         pred = self._translate_acc_field(field_acc, field_type, perm,
                                          self.to_position(node, ctx), ctx)
         return [], pred
+
+    def _check_heap_field(self, field: PythonField, node: ast.AST, code: str) -> None:
+        """Rejects a permission to ``field`` if it is not on the heap."""
+        if field.cls.is_adt:
+            raise InvalidProgramException(
+                node, code, '{}.{} is a field of an ADT, which cannot change: reading it '
+                'needs no permission, and it cannot be set'.format(field.cls.name,
+                                                                   field.name))
 
     def translate_acc_global(self, node: ast.Call, perm: Expr,
                             ctx: Context) -> StmtsAndExpr:
@@ -310,15 +315,18 @@ class ContractTranslator(CommonTranslator):
             raise InvalidProgramException(node.args[0], 'purity.violated')
         if not isStr(node.args[1]):
             raise InvalidProgramException(node.args[1], 'invalid.may.set')
-        field = rec_type.get_field(node.args[1].value)
+        field = same_in_cases(rec_type,
+                              lambda case: case.python_class.get_field(node.args[1].value))
         if not field:
             raise InvalidProgramException(node.args[1], 'invalid.may.set')
+        self._check_heap_field(field, node, 'invalid.may.set')
         may_set_pred = self.get_may_set_predicate(rec, field, ctx, pos)
         sil_field = self.viper.Field(field.sil_name, self.translate_type(field.type, ctx),
                                      pos, info)
         field_acc = self.viper.FieldAccess(rec, sil_field, pos, info)
         full_perm = self.viper.FullPerm(pos, info)
-        normal_acc = self._translate_acc_field(field_acc, field.type, full_perm, pos, ctx)
+        field_type = union_of([member_type(field, case, node) for case in rec_type.case_types()])
+        normal_acc = self._translate_acc_field(field_acc, field_type, full_perm, pos, ctx)
         normal_perm = self.viper.CurrentPerm(field_acc, pos, info)
         have_normal_perm = self.viper.PermGtCmp(normal_perm, self.viper.NoPerm(pos, info),
                                                 pos, info)
@@ -339,9 +347,11 @@ class ContractTranslator(CommonTranslator):
             raise InvalidProgramException(node.args[0], 'purity.violated')
         if not isStr(node.args[1]):
             raise InvalidProgramException(node.args[1], 'invalid.may.create')
-        field = rec_type.get_field(node.args[1].value)
+        field = same_in_cases(rec_type,
+                              lambda case: case.python_class.get_field(node.args[1].value))
         if not field:
             raise InvalidProgramException(node.args[1], 'invalid.may.create')
+        self._check_heap_field(field, node, 'invalid.may.create')
         return [], self.get_may_set_predicate(rec, field, ctx, pos)
 
     def translate_assert(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
@@ -404,6 +414,10 @@ class ContractTranslator(CommonTranslator):
             key = pprint(normalized)
             if key in ctx.old_expr_aliases:
                 return [], ctx.old_expr_aliases[key]
+
+        if ctx.actual_function and (ctx.actual_function.pure or
+                                    ctx.actual_function.predicate):
+            raise InvalidProgramException(node, 'old.in.pure')
 
         stmt, exp = self.translate_expr(node.args[0], ctx)
         res = self.viper.Old(exp, self.to_position(node, ctx),
@@ -629,13 +643,15 @@ class ContractTranslator(CommonTranslator):
                 if not isinstance(el, ast.List):
                     raise InvalidProgramException(el, 'invalid.trigger')
                 for inner in el.elts:
+                    if isinstance(inner, ast.Name):
+                        raise InvalidProgramException(inner, 'invalid.trigger')
                     if (isinstance(inner, ast.Compare) and len(inner.ops) == 1 and
                             isinstance(inner.ops[0], ast.In)):
                         # Use the less complex and more efficient trigger translation we
                         # also use for the domain of the forall quantifier.
                         assert len(inner.comparators) == 1
                         lhs_stmt, lhs = self.translate_expr(inner.left, ctx)
-                        part_stmt, part, _, valid = self._create_quantifier_contains_expr(
+                        part_stmt, part, _, _, valid = self._create_quantifier_contains_expr(
                             lhs, inner.comparators[0], ctx)
                         if part_stmt:
                             raise InvalidProgramException(inner,
@@ -658,13 +674,15 @@ class ContractTranslator(CommonTranslator):
     def _create_quantifier_contains_expr(self, e: Expr,
                                          domain_node: ast.AST,
                                          ctx: Context,
-                                         trigger=False) -> Tuple[List[Stmt], Expr, Expr, bool]:
+                                         trigger=False) -> Tuple[List[Stmt], Expr, Expr, Expr, bool]:
         """
         Creates the left hand side of the implication in a quantifier
         expression, which says that e is an element of the given domain.
-        The two expressions are 1) a version of the contains expression well-suited
-        to be a trigger, and 2) one well-suited to be the left hand side of
-        a body implication (see https://github.com/marcoeilers/nagini/pull/289).
+        The three expressions are 1) a version of the contains expression well-suited
+        to be a trigger, 2) one well-suited to be the left hand side of
+        a body implication (see https://github.com/marcoeilers/nagini/pull/289),
+        as a trigger, and 3) the latter as that left hand side; only it checks
+        that the domain is not None.
         The last return value specifies if the returned expression is
         recommended to be used as a trigger.
         """
@@ -685,27 +703,29 @@ class ContractTranslator(CommonTranslator):
             result = self.type_check(ref_var, dom_target, pos, ctx, False)
             # Not recommended as a trigger, since it's very broad and will get triggered
             # a lot.
-            return [], result, result, False
+            return [], result, result, result, False
         dom_stmt, domain = self.translate_expr(domain_node, ctx)
-        dom_type = self.get_type(domain_node, ctx)
-        result_trigger, result_lhs = self.get_quantifier_lhs(ref_var, dom_type, domain, domain_node, ctx, pos,
-                                         trigger)
+        domain, dom_type = self.without_none(domain, self.get_type(domain_node, ctx),
+                                             pprint(domain_node), domain_node, ctx)
+        with ctx.translating_trigger():
+            _, trigger_domain = self.translate_expr(domain_node, ctx)
+        result_trigger, lhs_trigger = self.get_quantifier_lhs(
+            ref_var, dom_type, trigger_domain, domain_node, ctx, pos, trigger)
+        _, result_lhs = self.get_quantifier_lhs(ref_var, dom_type, domain, domain_node,
+                                                ctx, pos, trigger)
         if domain_old:
             result_trigger = self.viper.Old(result_trigger, pos, info)
+            lhs_trigger = self.viper.Old(lhs_trigger, pos, info)
             result_lhs = self.viper.Old(result_lhs, pos, info)
-        return dom_stmt, result_trigger, result_lhs, True
+        return dom_stmt, result_trigger, lhs_trigger, result_lhs, True
 
     def translate_to_multiset(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
-        coll_type = self.get_type(node.args[0], ctx)
-        stmt, arg = self.translate_expr(node.args[0], ctx)
+        stmt, arg, coll_type = self._translate_collection(node, ctx)
         # Use the same sequence conversion as for iterating over the
         # iterable (which gives no information about order for unordered types).
         seq_call, _ = self.get_sequence(coll_type, arg, None, node, ctx)
         ms_class = ctx.module.global_module.classes[PMSET_TYPE]
-        if coll_type.name == RANGE_TYPE:
-            type_arg = ctx.module.global_module.classes[INT_TYPE]
-        else:
-            type_arg = coll_type.type_args[0]
+        type_arg = self.get_type(node, ctx).type_args[0]
         pos = self.to_position(node, ctx)
         info = self.no_info(ctx)
         typ = self.translate_type(type_arg, ctx)
@@ -718,18 +738,22 @@ class ContractTranslator(CommonTranslator):
                                         node, ctx)
         return stmt, result
 
+    def _translate_collection(self, node: ast.Call,
+                              ctx: Context) -> Tuple[List[Stmt], Expr, PythonType]:
+        """
+        The translation and the type of the collection a call ``node`` of a
+        contract function converts, checked not to be None.
+        """
+        return self.translate_without_none(node.args[0], node, ctx)
+
     def translate_to_sequence(self, node: ast.Call,
                               ctx: Context) -> StmtsAndExpr:
-        coll_type = self.get_type(node.args[0], ctx)
-        stmt, arg = self.translate_expr(node.args[0], ctx)
+        stmt, arg, coll_type = self._translate_collection(node, ctx)
         # Use the same sequence conversion as for iterating over the
         # iterable (which gives no information about order for unordered types).
         seq_call, _ = self.get_sequence(coll_type, arg, None, node, ctx)
         seq_class = ctx.module.global_module.classes[PSEQ_TYPE]
-        if coll_type.name == RANGE_TYPE or coll_type.name == BYTEARRAY_TYPE:
-            type_arg = ctx.module.global_module.classes[INT_TYPE]
-        else:
-            type_arg = coll_type.type_args[0]
+        type_arg = self.get_type(node, ctx).type_args[0]
         position = self.to_position(node, ctx)
         type_lit = self.type_factory.translate_type_literal(type_arg, position,
                                                             ctx)
@@ -738,11 +762,29 @@ class ContractTranslator(CommonTranslator):
                                         node, ctx)
         return stmt, result
     
+    def translate_to_set(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
+        stmt, arg, coll_type = self._translate_collection(node, ctx)
+        if coll_type.name == PSET_TYPE:
+            return stmt, arg
+        if coll_type.name not in (SET_TYPE, DICT_TYPE):
+            raise UnsupportedException(
+                node, 'ToSet takes a set, a dict (its keys) or a PSet')
+        if not hasattr(coll_type, 'type_args'):
+            raise UnsupportedException(node.args[0], UNKNOWN_ELEMENT_TYPE)
+        set_call = self.get_function_call(coll_type, '__sil_set__', [arg], [None],
+                                          node, ctx)
+        set_class = ctx.module.global_module.classes[PSET_TYPE]
+        position = self.to_position(node, ctx)
+        type_lit = self.type_factory.translate_type_literal(coll_type.type_args[0],
+                                                            position, ctx)
+        result = self.get_function_call(set_class, '__create__',
+                                        [set_call, type_lit], [None, None],
+                                        node, ctx)
+        return stmt, result
+
     def translate_to_int_sequence(self, node: ast.Call,
                               ctx: Context) -> StmtsAndExpr:
-        coll_type = self.get_type(node.args[0], ctx)
-        stmt, arg = self.translate_expr(node.args[0], ctx)
-        
+        stmt, arg, coll_type = self._translate_collection(node, ctx)
         seq_call = self.get_int_sequence(coll_type, arg, node, ctx)
         seq_class = ctx.module.global_module.classes[PBYTESEQ_TYPE]
         if coll_type.name == BYTEARRAY_TYPE:
@@ -948,7 +990,8 @@ class ContractTranslator(CommonTranslator):
             body_stmt, rhs = self.translate_expr(lambda_.body.elts[0], ctx,
                                                  self.viper.Bool, impure)
 
-            triggers = self._translate_triggers(lambda_.body, node, ctx)
+            with ctx.translating_trigger():
+                triggers = self._translate_triggers(lambda_.body, node, ctx)
         else:
             body_type = self.get_type(lambda_.body, ctx)
             if not body_type or body_type.name != BOOL_TYPE:
@@ -964,20 +1007,19 @@ class ContractTranslator(CommonTranslator):
 
         lhs = None
 
-        lhs_exprs = []
+        lhs_triggers = []
         trigger_exprs = []
         for i, domain_node in enumerate(domain_nodes):
-            dom_stmt, cur_lhs_trigger, cur_lhs_expr, always_use = self._create_quantifier_contains_expr(vrs[i].ref(),
+            dom_stmt, cur_trigger, cur_lhs_trigger, cur_lhs_expr, always_use = self._create_quantifier_contains_expr(vrs[i].ref(),
                                                                                   domain_node,
                                                                                   ctx)
             if dom_stmt:
                 raise InvalidProgramException(domain_node,
                                               'purity.violated')
             cur_lhs_expr = self.unwrap(cur_lhs_expr)
-            cur_lhs_trigger = self.unwrap(cur_lhs_trigger)
             lhs = cur_lhs_expr if lhs is None else self.viper.And(lhs, cur_lhs_expr, self.no_position(ctx), self.no_info(ctx))
-            lhs_exprs.append(cur_lhs_expr)
-            trigger_exprs.append(cur_lhs_trigger)
+            lhs_triggers.append(self.unwrap(cur_lhs_trigger))
+            trigger_exprs.append(self.unwrap(cur_trigger))
 
         implication = self.viper.Implies(lhs, rhs, self.to_position(node, ctx),
                                          self.no_info(ctx))
@@ -993,8 +1035,8 @@ class ContractTranslator(CommonTranslator):
                 trigger = self.viper.Trigger(trigger_exprs, self.no_position(ctx),
                                                  self.no_info(ctx))
                 triggers = [trigger] + triggers
-                if trigger_exprs != lhs_exprs:
-                    trigger = self.viper.Trigger(lhs_exprs, self.no_position(ctx),
+                if trigger_exprs != lhs_triggers:
+                    trigger = self.viper.Trigger(lhs_triggers, self.no_position(ctx),
                                                  self.no_info(ctx))
                     triggers = [trigger] + triggers
             except Exception:
@@ -1033,7 +1075,8 @@ class ContractTranslator(CommonTranslator):
             body_stmt, rhs = self.translate_expr(lambda_.body.elts[0], ctx,
                                                  self.viper.Bool, impure)
 
-            triggers = self._translate_triggers(lambda_.body, node, ctx)
+            with ctx.translating_trigger():
+                triggers = self._translate_triggers(lambda_.body, node, ctx)
         else:
             body_type = self.get_type(lambda_.body, ctx)
             if not body_type or body_type.name != BOOL_TYPE:
@@ -1047,13 +1090,14 @@ class ContractTranslator(CommonTranslator):
             raise InvalidProgramException(node, 'purity.violated')
 
 
-        dom_stmt, lhs_trigger, lhs_expr, always_use = self._create_quantifier_contains_expr(var.ref(),
+        dom_stmt, trigger_expr, lhs_trigger, lhs_expr, always_use = self._create_quantifier_contains_expr(var.ref(),
                                                                           domain_node,
                                                                           ctx)
         if dom_stmt:
             raise InvalidProgramException(domain_node,
                                           'purity.violated')
         lhs_expr = self.unwrap(lhs_expr)
+        trigger_expr = self.unwrap(trigger_expr)
         lhs_trigger = self.unwrap(lhs_trigger)
 
         implication = self.viper.And(lhs_expr, rhs, self.to_position(node, ctx),
@@ -1067,11 +1111,11 @@ class ContractTranslator(CommonTranslator):
             try:
                 # Depending on the collection expression, this doesn't always
                 # work (malformed trigger); in that case, we just don't do it.
-                trigger = self.viper.Trigger([lhs_trigger], self.no_position(ctx),
+                trigger = self.viper.Trigger([trigger_expr], self.no_position(ctx),
                                                  self.no_info(ctx))
                 triggers = [trigger] + triggers
-                if lhs_trigger != lhs_expr:
-                    trigger = self.viper.Trigger([lhs_expr], self.no_position(ctx),
+                if trigger_expr != lhs_trigger:
+                    trigger = self.viper.Trigger([lhs_trigger], self.no_position(ctx),
                                                  self.no_info(ctx))
                     triggers = [trigger] + triggers
             except Exception:
@@ -1095,11 +1139,35 @@ class ContractTranslator(CommonTranslator):
         call = self.get_function_call(float_class, '__isNaN', [expr], [None], node, ctx, self.to_position(node, ctx))
         return stmt, call
 
+    def _permission_member(self, node: ast.Call) -> Optional[ast.expr]:
+        """
+        The field or predicate that a call of Acc, Rd or Wildcard gives
+        permission to, or that a call of Fold, Unfold or Unfolding folds or
+        unfolds.
+        """
+        func_name = get_func_name(node)
+        if func_name in ('Fold', 'Unfold', 'Unfolding') and node.args:
+            node = node.args[0]
+            if not (isinstance(node, ast.Call) and get_func_name(node) in ('Acc', 'Rd')):
+                return node
+            func_name = get_func_name(node)
+        if func_name in ('Acc', 'Rd', 'Wildcard') and node.args:
+            return node.args[0]
+        return None
+
     def translate_contractfunc_call(self, node: ast.Call, ctx: Context,
                                     impure=False, statement=False) -> StmtsAndExpr:
         """
         Translates calls to contract functions like Result() and Acc()
         """
+        member = self._permission_member(node)
+        union = member and self.union_split(member, ctx)
+        if union:
+            # A permission to a member of None does not hold; it is not a use.
+            return self.translate_union_cases(
+                member, union, node,
+                lambda: self.translate_contractfunc_call(node, ctx, impure, statement), ctx,
+                check_none=False)
         func_name = get_func_name(node)
         if func_name in ('Result', 'ResultT'):
             return self.translate_result(node, ctx)
@@ -1107,7 +1175,9 @@ class ContractTranslator(CommonTranslator):
             return self.translate_raised_exception(node, ctx)
         elif func_name in ('Acc', 'Rd', 'Wildcard'):
             if not impure:
-                raise InvalidProgramException(node, 'invalid.contract.position')
+                raise InvalidProgramException(
+                    node, 'invalid.contract.position' if statement
+                    else 'permission.in.pure.context')
             if func_name == 'Rd':
                 perm = self.get_arp_for_context(node, ctx)
             elif func_name == 'Wildcard':
@@ -1118,33 +1188,6 @@ class ContractTranslator(CommonTranslator):
             if isinstance(node.args[0], ast.Call):
                 return self.translate_acc_predicate(node, perm, ctx)
             else:
-                if isinstance(node.args[0], ast.Attribute):
-                    type = self.get_type(node.args[0].value, ctx)
-                    if isinstance(type, UnionType):
-                        guarded_field_access = []
-                        stmt, receiver = self.translate_expr(node.args[0].value, ctx)
-                        for recv_type in toposort_classes(type.get_types() - {None}):
-                            target = self.get_target(node.args[0].value, ctx)
-                            field_guard = self.var_type_check(target.sil_name,
-                                                              recv_type,
-                                                              self.to_position(node, ctx),
-                                                              ctx)
-                            field = recv_type.get_field(node.args[0].attr).actual_field
-                            field_access = self.viper.FieldAccess(receiver, field.sil_field,
-                                                                  self.to_position(node, ctx),
-                                                                  self.no_info(ctx))
-                            field_acc = self._translate_acc_field(field_access,
-                                                                  field.type, perm,
-                                                                  self.to_position(node, ctx),
-                                                                  ctx)
-                            guarded_field_access.append((field_guard, field_acc))
-                        if len(guarded_field_access) == 1:
-                            _, field_acc = guarded_field_access[0]
-                            return stmt, field_acc
-                        else:
-                            return (stmt, chain_cond_exp(guarded_field_access, self.viper,
-                                                         self.to_position(node, ctx),
-                                                         self.no_info(ctx), ctx))
                 target = self.get_target(node.args[0], ctx)
                 if isinstance(target, PythonField):
                     return self.translate_acc_field(node, perm, ctx)
@@ -1219,6 +1262,8 @@ class ContractTranslator(CommonTranslator):
             return self.translate_to_sequence(node, ctx)
         elif func_name == 'ToByteSeq':
             return self.translate_to_int_sequence(node, ctx)
+        elif func_name == 'ToSet':
+            return self.translate_to_set(node, ctx)
         elif func_name == 'ToMS':
             return self.translate_to_multiset(node, ctx)
         elif func_name == 'Joinable':

@@ -10,10 +10,10 @@ from nagini_translation.lib.jvmaccess import (
     getclass,
     getobject
 )
-from nagini_translation.lib.program_nodes import PythonMethod, PythonType, GenericType, PythonField, PythonClass, OptionalType, TypeVar
+from nagini_translation.lib.program_nodes import PythonMethod, PythonType, GenericType, PythonField, PythonClass, TypeVar, UnionType
 from nagini_translation.lib.util import int_to_string, UnsupportedException
 from collections import OrderedDict
-from typing import Dict, Tuple, Union
+from typing import Dict, List, Tuple, Union
 
 
 ISSUBTYPE = 'issubtype<Bool>'
@@ -306,8 +306,8 @@ class Converter:
                 else:
                     raise Exception
             receiver_type = self.ref_get_actual_type(smt_ref_val, receiver_type)
-            self.get_reference_name(smt_ref_val, receiver_type)
-            object_name, t = self.reference_values[smt_ref_val]
+            object_name = self.get_reference_name(smt_ref_val, receiver_type)
+            t = receiver_type
             smt_value = value
             if not isinstance(field, PythonField):
                 target[object_name] = self.convert_special_field(recv, heap_contents, object_name, t, smt_value)
@@ -500,6 +500,13 @@ class Converter:
         return res
 
     def convert_value(self, val, t: PythonType, name: str = None):
+        if isinstance(t, UnionType):
+            try:
+                t = self.ref_get_actual_type(val, t)
+            except NoFittingValueException:
+                pass
+            if t.splits():
+                return self.get_reference_name(val, t)
         if t.python_class.name.startswith('__prim__'):
             if t.python_class.name == '__prim__int':
                 return self.parse_int(val)
@@ -526,6 +533,9 @@ class Converter:
             return self.get_reference_name(val, t)
 
     def get_type_name(self, t: PythonType) -> str:
+        if isinstance(t, UnionType):
+            return 'Union<' + ','.join(self.get_type_name(case)
+                                       for case in self.union_cases(t)) + '>'
         if isinstance(t, GenericType):
             return t.python_class.name + '<' + ','.join([self.get_type_name(arg) for arg in t.type_args]) + '>'
         else:
@@ -560,29 +570,39 @@ class Converter:
                 return ref_name
 
     def ref_get_actual_type(self, val, t: PythonType):
-        if val in self.reference_values:
-            return self.reference_values[val][1]
+        # A reference recorded with a union type is one whose type was not found.
+        recorded = self.reference_values[val][1] if val in self.reference_values else None
+        if recorded is not None and not recorded.splits():
+            return recorded
         val_type = self.get_func_value(TYPEOF, (val,))
-        return self.get_precise_type(val_type, t)
+        try:
+            return self.get_precise_type(val_type, t)
+        except NoFittingValueException:
+            if recorded is not None:
+                return t
+            raise
+
+    def union_cases(self, t: UnionType) -> List[PythonType]:
+        """The types a value of union type ``t`` may have."""
+        return t.value_types(self.modules[0].global_module.classes['NoneType'])
 
     def get_precise_type(self, val_type, t: PythonType):
+        if isinstance(t, UnionType):
+            for case in self.union_cases(t):
+                if self.is_type(val_type, case.python_class):
+                    return self.get_precise_type(val_type, case)
+            raise NoFittingValueException
         cls = t.python_class
         if cls.name == 'tuple':
             # tuples are special and the existing code doesn't really work for them.
             return t
         if not self.is_type(val_type, cls):
-            if isinstance(t, OptionalType):
-                none_type = self.modules[0].global_module.classes['NoneType']
-                if self.is_type(val_type, none_type): 
-                    return none_type
             raise NoFittingValueException
         basic = self.get_basic_type(val_type, cls)
         for sc in basic.direct_subclasses:
             if self.is_type(val_type, sc):
                 return self.get_precise_type(val_type, sc)
         if isinstance(t, GenericType):
-            if isinstance(t, OptionalType):
-                return self.get_precise_type(val_type, t.optional_type)
             return t
         elif basic.type_vars:
             type_args_explicit, type_arg_els = self.get_func_values(basic.sil_name + '_arg<PyType>',
@@ -646,7 +666,10 @@ class Converter:
             return self.generate_default_int()
         return self.parse_int(int_or_none)
 
-    def get_type_suffix(self, cls):
+    def get_type_suffix(self, type: PythonType):
+        if type.splits():
+            return 'Ref'
+        cls = type.python_class
         if cls.name == '__prim__int':
             return 'Int'
         if cls.name == '__prim__bool':
@@ -695,7 +718,7 @@ class Converter:
                 if constr_class:
                     field_values = OrderedDict()
                     for fld_name, fld in constr_class.fields.items():
-                        fld_getter_name = adt_def_class.name + '_' + fld.sil_name + '<' + self.get_type_suffix(fld.type.python_class) + '>'
+                        fld_getter_name = adt_def_class.name + '_' + fld.sil_name + '<' + self.get_type_suffix(fld.type) + '>'
                         if fld_getter_name in self.model:
                             getter_entries = self.model[fld_getter_name]
                             if (unboxed_val,) in getter_entries:
@@ -745,6 +768,8 @@ class Converter:
         return self.is_type(val_type, t)
 
     def is_type(self, val_type, t: Union[str, PythonType]) -> bool:
+        if isinstance(t, UnionType):
+            return any(self.is_type(val_type, case) for case in self.union_cases(t))
         if isinstance(t, PythonType) and t.python_class.name.startswith('__prim__'):
             return False
         if isinstance(t, PythonType) and t.python_class.name == 'tuple':

@@ -5,6 +5,8 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
+import ast
+
 from contextlib import contextmanager
 from nagini_translation.lib.constants import ERROR_NAME, RESULT_NAME
 from nagini_translation.lib.io_context import IOOpenContext
@@ -16,7 +18,7 @@ from nagini_translation.lib.program_nodes import (
     PythonVarBase,
 )
 from nagini_translation.lib.typedefs import Expr
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 
 class Context:
@@ -30,6 +32,14 @@ class Context:
         self.current_contract_exception = None
         self.var_aliases = {}
         self.old_aliases = {}
+        # The receivers of member accesses in one case of a split on their
+        # type: their types in that case and, where they are translated, their
+        # values.
+        self.case_types = {}
+        self.case_values = {}
+        # Whether a trigger is translated: it is not evaluated, so its
+        # expressions are not checked to be defined.
+        self.in_trigger = False
         self.label_aliases = {}
         self.position = []
         self.info = None
@@ -38,6 +48,7 @@ class Context:
         self.ignore_family_folds = False
         self.added_handlers = []
         self.loop_iterators = {}
+        self.tuple_constructors = {}  # name -> generated function for tuples beyond the fixed arities
         self.io_open_context = IOOpenContext()
         self.obligation_context = ObligationContext()
         self._alias_context_stack = []
@@ -59,7 +70,6 @@ class Context:
         # True iff contracts for a thread start are translated.
         # Used to differentiate fresh token from old token permission.
         self.is_thread_start = False
-        self.are_function_constants_used = False
         self.are_threading_constants_used = False
         self.sif = False
         self.allow_statements = False
@@ -147,6 +157,19 @@ class Context:
                 self.remove_alias(name)
 
     @contextmanager
+    def type_vars_bound(self, values: Dict[Tuple[str, ...], Expr]) -> None:
+        """
+        Execute with the type variables bound to ``values`` (by
+        ``TypeVar.key``) in place of the current bindings.
+        """
+        outer = self.bound_type_vars
+        self.bound_type_vars = values
+        try:
+            yield
+        finally:
+            self.bound_type_vars = outer
+
+    @contextmanager
     def aliases_context(self) -> None:
         """
         All aliases added in this context are automatically removed at
@@ -190,6 +213,30 @@ class Context:
             self.var_aliases[name] = old
         elif name in self.var_aliases:
             del self.var_aliases[name]
+
+    @contextmanager
+    def union_case(self, receiver: ast.expr, type: PythonType, value: Expr = None):
+        """Takes ``receiver`` to be of ``type``, and with ``value`` to be that."""
+        saved = (self.case_types.get(receiver), self.case_values.get(receiver))
+        self.case_types[receiver] = type
+        self.case_values[receiver] = value
+        try:
+            yield
+        finally:
+            if saved[0] is None:
+                del self.case_types[receiver], self.case_values[receiver]
+            else:
+                self.case_types[receiver], self.case_values[receiver] = saved
+
+    @contextmanager
+    def translating_trigger(self):
+        """Translates what is translated in it as part of a trigger."""
+        saved = self.in_trigger
+        self.in_trigger = True
+        try:
+            yield
+        finally:
+            self.in_trigger = saved
 
     def set_old_expr_alias(self, key: str, val: Expr) -> None:
         self._old_aliases[key] = val

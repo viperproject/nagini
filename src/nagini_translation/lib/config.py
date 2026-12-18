@@ -14,7 +14,7 @@ False
 >>> config.z3_path is None
 False
 >>> config.mypy_path is None
-False
+True
 
 """
 
@@ -244,17 +244,6 @@ def _get_z3_path():
 
 
 
-def _get_mypy_path():
-    """ Construct MYPYPATH.
-
-    If MYPYPATH environment variable is not defined, then sets it to
-    ``nagini-contracts`` directory.
-    """
-
-    mypy_path = os.environ.get('MYPYPATH')
-    return mypy_path
-
-
 def _get_mypy_dir():
     """ Construct MYPYDIR.
 
@@ -310,6 +299,13 @@ Set via :py:func:`enable_viper_server`.
 """
 
 
+plain_diagnostics = False
+"""
+Whether diagnostics are plain, as the verification service's
+``--plain-diagnostics`` help describes. Set by the service.
+"""
+
+
 boogie_path = _get_boogie_path()
 """
 Path to Boogie executable. Initialized by calling
@@ -323,9 +319,11 @@ Path to Z3 executable. Initialized by calling :py:func:`_get_z3_path`.
 """
 
 
-mypy_path = _get_mypy_path()
+mypy_path = None
 """
-MYPY search path. Initialized by calling :py:func:`_get_mypy_path`.
+Directories, separated by ``os.pathsep``, that mypy searches for imported
+modules in addition to those of the ``MYPYPATH`` environment variable, which
+mypy reads itself.
 """
 
 

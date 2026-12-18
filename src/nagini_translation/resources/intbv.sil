@@ -5,19 +5,24 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-// File template: NBITS is to be replaced by the number of bits, INT_MAX_VAL and INT_MIN_VAL by the actual values.
+// File template: NBITS is to be replaced by the number of bits, VBITS by one more, INT_MAX_VAL and INT_MIN_VAL by the actual values.
+// Operands in [_INT_MIN, _INT_MAX] are exactly the VBITS-bit vectors read as two's complement.
 
 define _BITOPS_SIZE (NBITS)
 define _INT_MAX (INT_MAX_VAL)
 define _INT_MIN (INT_MIN_VAL)
 
-domain ___intbv interpretation (SMTLIB: "(_ BitVec NBITS)", Boogie: "bvNBITS") {
-  function toBVInt(i: Int): ___intbv interpretation "(_ int2bv NBITS)"
+domain ___intbv interpretation (SMTLIB: "(_ BitVec VBITS)", Boogie: "bvVBITS") {
+  function toBVInt(i: Int): ___intbv interpretation "(_ int2bv VBITS)"
   function fromBVInt(___intbv): Int interpretation "bv2int"
   function andBVInt(___intbv, ___intbv): ___intbv interpretation "bvand"
   function orBVInt(___intbv, ___intbv): ___intbv interpretation "bvor"
   function xorBVInt(___intbv, ___intbv): ___intbv interpretation "bvxor"
-  function shlBVInt(___intbv, ___intbv): ___intbv interpretation "bvshl"
-  function shrBVInt(___intbv, ___intbv): ___intbv interpretation "bvlshr"
   function notBVInt(___intbv): ___intbv interpretation "bvnot"
+}
+
+function fromBVIntSigned(v: ___intbv): Int
+    decreases _
+{
+    fromBVInt(v) <= _INT_MAX ? fromBVInt(v) : fromBVInt(v) + 2 * _INT_MIN
 }

@@ -12,11 +12,11 @@ from nagini_translation.lib import silver_nodes as sil
 from nagini_translation.lib.context import Context
 from nagini_translation.lib.program_nodes import (
     PythonClass,
-    PythonExceptionHandler,
     PythonGlobalVar,
     PythonIOOperation,
     PythonMethod,
     PythonModule,
+    PythonNode,
     PythonTryBlock,
     PythonType,
     PythonVar,
@@ -34,7 +34,7 @@ from nagini_translation.lib.typedefs import (
 )
 from nagini_translation.lib.typeinfo import TypeInfo
 from nagini_translation.lib.viper_ast import ViperAST
-from typing import List, Set, Tuple, Union
+from typing import Dict, List, Set, Tuple, Union
 
 
 class TranslatorConfig:
@@ -338,13 +338,10 @@ class AbstractTranslator(metaclass=ABCMeta):
         return translator.create_while_node(
             ctx, cond, invariants, locals, body, node)
 
-    def translate_handler(self, handler: PythonExceptionHandler,
-                          ctx: Context) -> List[Stmt]:
-        return self.config.method_translator.translate_handler(handler, ctx)
-
-    def translate_finally(self, block: PythonTryBlock,
-                          ctx: Context) -> List[Stmt]:
-        return self.config.method_translator.translate_finally(block, ctx)
+    def translate_try_handlers(self, container: PythonNode,
+                               ctx: Context) -> List[Stmt]:
+        return self.config.method_translator.translate_try_handlers(container,
+                                                                    ctx)
 
     def translate_float_literal(self, lit: float, node: ast.AST, ctx: Context) -> Expr:
         return self.config.expr_translator.translate_float_literal(lit, node, ctx)
@@ -360,6 +357,20 @@ class AbstractTranslator(metaclass=ABCMeta):
 
     def bind_type_vars(self, method: PythonMethod, ctx: Context) -> None:
         return self.config.method_translator.bind_type_vars(method, ctx)
+
+    def type_var_values(self, method: PythonMethod, args: List[Expr],
+                        ctx: Context) -> Dict[Tuple[str, ...], Expr]:
+        return self.config.method_translator.type_var_values(method, args, ctx)
+
+    def argument_type_checks(self, method: PythonMethod, args: List[Expr], ctx: Context,
+                             boxed: bool = False) -> List[Expr]:
+        return self.config.method_translator.argument_type_checks(method, args, ctx,
+                                                                  boxed=boxed)
+
+    def thread_target_context(self, method: PythonMethod, thread: Expr,
+                              position: Position, ctx: Context):
+        return self.config.call_translator.thread_target_context(method, thread,
+                                                                 position, ctx)
 
     def create_tuple(self, vals: List[Expr], val_types: List[PythonType],
                      node: ast.AST, ctx: Context) -> Expr:

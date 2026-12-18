@@ -15,12 +15,52 @@ function bytes___len__(self: Ref): Int
 
 function bytes___val__(self: Ref): Seq[Ref]
     decreases _
+    ensures forall i: Int :: { result[i] } 0 <= i < |result| ==> typeof(result[i]) == int() && int___byte_bounds__(int___unbox__(result[i]))
 
+// Called only by the translator, for a literal and bytes(), whose elements are in bounds as bytes___val__
+// has them: a precondition that says so is slow to check on a long literal.
 function bytes___create__(value: Seq[Ref], ctr: Int) : Ref
     decreases _
     ensures typeof(result) == bytes()
 	ensures bytes___len__(result) == |value|
 	ensures bytes___val__(result) == value
+
+method bytes___initFromInt__(length: Ref) returns (res: Ref)
+    requires issubtype(typeof(length), int())
+    requires int___unbox__(length) >= 0
+    ensures typeof(res) == bytes()
+    ensures bytes___len__(res) == int___unbox__(length)
+    ensures forall i: Int :: { bytes___val__(res)[i] } 0 <= i < int___unbox__(length) ==> bytes___val__(res)[i] == __prim__int___box__(0)
+    ensures Low(length) ==> Low(res)
+
+method bytes___initFromList__(values: Ref) returns (res: Ref)
+    requires issubtype(typeof(values), list(int()))
+    requires acc(values.list_acc, 1/1000)
+    requires __is_byte_list(values)
+    ensures acc(values.list_acc, 1/1000)
+    ensures typeof(res) == bytes()
+    ensures bytes___len__(res) == list___len__(values)
+    ensures forall i: Int :: { bytes___val__(res)[i] } 0 <= i < list___len__(values) ==> bytes___val__(res)[i] == __prim__int___box__(int___unbox__(list___getitem__(values, __prim__int___box__(i))))
+    ensures __byte_values(res) == __seq_ref_to_seq_int(values.list_acc)
+    ensures Low(values) ==> Low(res)
+
+method bytes___initFromBytearray__(other: Ref) returns (res: Ref)
+    requires issubtype(typeof(other), bytearray())
+    requires acc(other.bytearray_acc, 1/1000)
+    ensures acc(other.bytearray_acc, 1/1000)
+    ensures typeof(res) == bytes()
+    ensures bytes___val__(res) == bytearray___sil_seq__(other)
+    ensures Low(other) ==> Low(res)
+
+method bytes___iter__(self: Ref) returns (_res: Ref)
+    requires issubtype(typeof(self), bytes())
+    ensures _res != self
+    ensures acc(_res.list_acc, 1 / 20)
+    ensures _res.list_acc == bytes___sil_seq__(self)
+    ensures acc(_res.__container, write) && (_res.__container == self)
+    ensures acc(_res.__iter_index, write) && (_res.__iter_index == 0)
+    ensures acc(_res.__previous, write) && _res.__previous == Seq[Ref]()
+    ensures issubtype(typeof(_res), Iterator(int()))
 
 function bytes___bool__(self: Ref) : Bool
     decreases _
@@ -35,6 +75,13 @@ function bytes___eq__(self: Ref, other: Ref): Bool
     ensures result ==> (issubtype(typeof(other), bytes()) && bytes___len__(self) == bytes___len__(other))
     ensures result == object___eq__(self, other)
 
+function bytes___contains__(self: Ref, item: Ref): Bool
+    decreases _
+    requires issubtype(typeof(self), bytes())
+    requires @error("Only an int can be looked up in bytes.")(issubtype(typeof(item), int()))
+    requires @error("Provided item may be out of bounds.")(int___byte_bounds__(int___unbox__(item)))
+    ensures result == (int___unbox__(item) in __byte_values(self))
+
 function bytes___sil_seq__(self: Ref) : Seq[Ref]
     decreases _
 {
@@ -44,10 +91,11 @@ function bytes___sil_seq__(self: Ref) : Seq[Ref]
 function bytes___add__(self: Ref, other: Ref): Ref
     decreases _
     requires issubtype(typeof(self), bytes())
-    requires issubtype(typeof(other), bytes())
+    requires @error("Only bytes or a bytearray can be added to bytes.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
+    requires issubtype(typeof(other), bytearray()) ==> acc(other.bytearray_acc, wildcard)
     ensures typeof(result) == bytes()
-    ensures bytes___len__(result) == bytes___len__(self) + bytes___len__(other)
-    ensures bytes___val__(result) == bytes___val__(self) ++ bytes___val__(other)
+    ensures bytes___val__(result) == bytes___val__(self) ++
+        (issubtype(typeof(other), bytearray()) ? bytearray___sil_seq__(other) : bytes___val__(other))
 
 function bytes___mul__(self: Ref, factor: Int): Ref
   decreases _
@@ -103,8 +151,5 @@ function bytes___getitem_slice__(self: Ref, index: Ref): Ref
     decreases _
     requires issubtype(typeof(self), bytes())
     requires issubtype(typeof(index), slice())
-    requires (slice___start__(index, bytes___len__(self)) >= 0 && slice___start__(index, bytes___len__(self)) <= bytes___len__(self))
-    requires (slice___stop__(index, bytes___len__(self)) >= 0 && slice___stop__(index, bytes___len__(self)) <= bytes___len__(self))
     ensures issubtype(typeof(result), bytes())
-    ensures bytes___len__(result) == (slice___stop__(index, bytes___len__(self)) - slice___start__(index, bytes___len__(self)))
     ensures bytes___val__(result) == bytes___val__(self)[slice___start__(index, bytes___len__(self))..slice___stop__(index, bytes___len__(self))]

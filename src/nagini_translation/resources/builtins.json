@@ -12,6 +12,10 @@
         "__cast__": {
             "args": ["PyType", "object"],
             "type": "object"
+        },
+        "__id__": {
+            "args": ["object"],
+            "type": "__prim__int"
         }
     },
     "methods": {
@@ -58,17 +62,38 @@
         },
         "reverse": {
             "args": ["list"],
-            "type": "list",
+            "type": null,
+            "MustTerminate": true
+        },
+        "clear": {
+            "args": ["list"],
+            "type": null,
             "MustTerminate": true
         },
         "copy": {
             "args": ["list"],
-            "type": "list",
+            "type": ["list", [0]],
             "MustTerminate": true
         },
         "remove": {
             "args": ["list", "object"],
             "type": null,
+            "MustTerminate": true
+        },
+        "pop": {
+            "args": ["list"],
+            "type": 0,
+            "MustTerminate": true
+        },
+        "__delitem__": {
+            "args": ["list", "__prim__int"],
+            "type": null,
+            "MustTerminate": true
+        },
+        "__delitem_slice__": {
+            "args": ["list", "slice"],
+            "type": null,
+            "display_name": "__delitem__",
             "MustTerminate": true
         },
         "__setitem__": {
@@ -78,23 +103,23 @@
         },
         "__iter__": {
             "args": ["list"],
-            "type": "Iterator",
+            "type": ["Iterator", [0]],
             "MustTerminate": true
         },
         "__getitem_slice__": {
             "args": ["list", "slice"],
-            "type": "list",
+            "type": ["list", [0]],
             "display_name": "__getitem__",
             "MustTerminate": true
         },
         "__add__": {
             "args": ["list", "list"],
-            "type": "list",
+            "type": ["list", [0]],
             "MustTerminate": true
         },
         "__mul__": {
             "args": ["list", "__prim__int"],
-            "type": "list",
+            "type": ["list", [0]],
             "MustTerminate": true
         }
     },
@@ -156,7 +181,7 @@
         },
         "__iter__": {
             "args": ["set"],
-            "type": "Iterator",
+            "type": ["Iterator", [0]],
             "MustTerminate": true
         }
     },
@@ -176,6 +201,10 @@
         "__sil_seq__": {
             "args": ["set"],
             "type": "__prim__Seq"
+        },
+        "__sil_set__": {
+            "args": ["set"],
+            "type": "__prim__Set"
         }
     },
     "type_vars": 1,
@@ -190,7 +219,7 @@
         },
         "keys": {
             "args": ["dict"],
-            "type": "set",
+            "type": ["set", [0]],
             "MustTerminate": true
         },
         "__setitem__": {
@@ -198,14 +227,24 @@
             "type": null,
             "MustTerminate": true
         },
+        "__delitem__": {
+            "args": ["dict", "object"],
+            "type": null,
+            "MustTerminate": true
+        },
+        "pop": {
+            "args": ["dict", "object"],
+            "type": 1,
+            "MustTerminate": true
+        },
         "__iter__": {
             "args": ["dict"],
-            "type": "Iterator",
+            "type": ["Iterator", [0]],
             "MustTerminate": true
         },
         "values": {
             "args": ["dict"],
-            "type": "list",
+            "type": ["list", [1]],
             "MustTerminate": true
         }
     },
@@ -220,8 +259,7 @@
         },
         "get": {
             "args": ["dict", "object"],
-            "type": "object",
-            "generic_type": 1
+            "type": 1
         },
         "__bool__": {
             "args": ["dict"],
@@ -234,6 +272,10 @@
         "__sil_seq__": {
             "args": ["dict"],
             "type": "__prim__Seq"
+        },
+        "__sil_set__": {
+            "args": ["dict"],
+            "type": "__prim__Set"
         }
     },
     "type_vars": 2,
@@ -510,11 +552,11 @@
     },
     "extends": "object"
 },
-"Exception": {
+"BaseException": {
     "extends": "object"
 },
-"ConnectionRefusedError": {
-    "extends": "Exception"
+"Exception": {
+    "extends": "BaseException"
 },
 "traceback": {
     "extends": "object"
@@ -524,6 +566,10 @@
         "__len__": {
             "args": ["str"],
             "type": "__prim__int"
+        },
+        "__sil_seq__": {
+            "args": ["str"],
+            "type": "__prim__Seq"
         },
         "__bool__": {
             "args": ["str"],
@@ -552,12 +598,90 @@
         "__mod__": {
             "args": ["str", "tuple"],
             "type": "str"
+        },
+        "__getitem__": {
+            "args": ["str", "__prim__int"],
+            "type": "str"
+        },
+        "__getitem_slice__": {
+            "args": ["str", "slice"],
+            "type": "str",
+            "display_name": "__getitem__"
+        },
+        "__contains__": {
+            "args": ["str", "str"],
+            "type": "__prim__bool"
+        },
+        "startswith": {
+            "args": ["str", "str"],
+            "type": "__prim__bool"
+        },
+        "endswith": {
+            "args": ["str", "str"],
+            "type": "__prim__bool"
+        },
+        "__mul__": {
+            "args": ["str", "__prim__int"],
+            "type": "str"
+        },
+        "lower": {
+            "args": ["str"],
+            "type": "str"
+        },
+        "upper": {
+            "args": ["str"],
+            "type": "str"
+        },
+        "strip": {
+            "args": ["str", "str"],
+            "type": "str"
+        },
+        "lstrip": {
+            "args": ["str", "str"],
+            "type": "str"
+        },
+        "rstrip": {
+            "args": ["str", "str"],
+            "type": "str"
+        },
+        "replace": {
+            "args": ["str", "str", "str"],
+            "type": "str"
+        },
+        "isdigit": {
+            "args": ["str"],
+            "type": "__prim__bool"
+        },
+        "isalpha": {
+            "args": ["str"],
+            "type": "__prim__bool"
+        },
+        "isalnum": {
+            "args": ["str"],
+            "type": "__prim__bool"
+        },
+        "isupper": {
+            "args": ["str"],
+            "type": "__prim__bool"
+        },
+        "islower": {
+            "args": ["str"],
+            "type": "__prim__bool"
+        },
+        "isspace": {
+            "args": ["str"],
+            "type": "__prim__bool"
         }
     },
     "methods": {
-        "split": {
+        "__iter__": {
             "args": ["str"],
-            "type": "list",
+            "type": ["Iterator", ["str"]],
+            "MustTerminate": true
+        },
+        "split": {
+            "args": ["str", "str"],
+            "type": ["list", ["str"]],
             "MustTerminate": true
         },
         "format": {
@@ -575,6 +699,28 @@
     "ghost_alias": "GStr"
 },
 "bytes": {
+    "methods": {
+        "__initFromInt__": {
+            "args": ["int"],
+            "type": null,
+            "MustTerminate": true
+        },
+        "__initFromList__": {
+            "args": ["list"],
+            "type": null,
+            "MustTerminate": true
+        },
+        "__initFromBytearray__": {
+            "args": ["bytearray"],
+            "type": null,
+            "MustTerminate": true
+        },
+        "__iter__": {
+            "args": ["bytes"],
+            "type": ["Iterator", ["int"]],
+            "MustTerminate": true
+        }
+    },
     "functions": {
         "__len__": {
             "args": ["bytes"],
@@ -589,8 +735,12 @@
             "type": "__prim__bool"
         },
         "__add__": {
-            "args": ["bytes", "bytes"],
+            "args": ["bytes", "object"],
             "type": "bytes"
+        },
+        "__contains__": {
+            "args": ["bytes", "int"],
+            "type": "__prim__bool"
         },
         "__mul__": {
             "args": ["bytes", "__prim__int"],
@@ -610,7 +760,7 @@
         },
         "__getitem_slice__": {
             "args": ["bytes", "slice"],
-            "type": "int",
+            "type": "bytes",
             "display_name": "__getitem__"
         },
         "__getitem__": {
@@ -641,6 +791,11 @@
             "type": null,
             "MustTerminate": true
         },
+        "__initFromBytes__": {
+            "args": ["bytes"],
+            "type": null,
+            "MustTerminate": true
+        },
         "__initFromBytearray__": {
             "args": ["bytearray"],
             "type": null,
@@ -652,11 +807,26 @@
             "MustTerminate": true
         },
         "extend": {
-            "args": ["bytearray", "bytearray"],
+            "args": ["bytearray", "object"],
             "type": null,
             "MustTerminate": true
         },
+        "__iadd__": {
+            "args": ["bytearray", "object"],
+            "type": "bytearray",
+            "MustTerminate": true
+        },
+        "__add__": {
+            "args": ["bytearray", "object"],
+            "type": "bytearray",
+            "MustTerminate": true
+        },
         "reverse": {
+            "args": ["bytearray"],
+            "type": null,
+            "MustTerminate": true
+        },
+        "clear": {
             "args": ["bytearray"],
             "type": null,
             "MustTerminate": true
@@ -668,7 +838,7 @@
         },
         "__iter__": {
             "args": ["bytearray"],
-            "type": "Iterator",
+            "type": ["Iterator", ["int"]],
             "MustTerminate": true
         },
         "__getitem_slice__": {
@@ -717,7 +887,7 @@
             "type": "tuple"
         },
         "__create__": {
-            "args": ["__prim__Seq", "__prim__Seq_type", "__prim__int"],
+            "args": ["__prim__Seq", "PyType", "__prim__int"],
             "type": "tuple"
         },
         "__create1__": {
@@ -885,21 +1055,19 @@
         },
         "take": {
             "args": ["PSeq", "__prim__int"],
-            "type": "PSeq",
-            "generic_type": -2
+            "type": ["PSeq", [0]]
         },
         "drop": {
             "args": ["PSeq", "__prim__int"],
-            "type": "PSeq",
-            "generic_type": -2
+            "type": ["PSeq", [0]]
         },
         "update": {
             "args": ["PSeq", "__prim__int", "object"],
-            "type": "PSeq"
+            "type": ["PSeq", [0]]
         },
         "__add__": {
             "args": ["PSeq", "PSeq"],
-            "type": "PSeq"
+            "type": ["PSeq", [0]]
         },
         "__eq__": {
             "args": ["PSeq", "PSeq"],
@@ -994,11 +1162,11 @@
         },
         "__add__": {
             "args": ["PSet", "PSet"],
-            "type": "PSet"
+            "type": ["PSet", [0]]
         },
         "__sub__": {
             "args": ["PSet", "PSet"],
-            "type": "PSet"
+            "type": ["PSet", [0]]
         },
         "__eq__": {
             "args": ["PSet", "PSet"],
@@ -1032,11 +1200,11 @@
         },
         "__add__": {
             "args": ["PMultiset", "PMultiset"],
-            "type": "PMultiset"
+            "type": ["PMultiset", [0]]
         },
         "__sub__": {
             "args": ["PMultiset", "PMultiset"],
-            "type": "PMultiset"
+            "type": ["PMultiset", [0]]
         },
         "__eq__": {
             "args": ["PMultiset", "PMultiset"],
@@ -1173,11 +1341,13 @@
     "functions": {
         "max": {
             "args": ["object", "object"],
-            "type": "__prim__int"
+            "type": "__prim__int",
+            "folded": true
         },
         "min": {
             "args": ["object", "object"],
-            "type": "__prim__int"
+            "type": "__prim__int",
+            "folded": true
         },
         "abs": {
             "args": ["__prim__int"],
@@ -1185,6 +1355,10 @@
         },
         "sum": {
             "args": ["list"],
+            "type": "__prim__int"
+        },
+        "ord": {
+            "args": ["str"],
             "type": "__prim__int"
         }
     },
@@ -1196,13 +1370,29 @@
         },
         "sorted": {
             "args": ["list"],
-            "type": "list",
+            "type": ["list", ["int"]],
             "MustTerminate": true
         },
         "hash": {
             "args": ["object"],
             "type": "int",
             "MustTerminate": true
+        }
+    }
+},
+"modules": {
+    "random": {
+        "methods": {
+            "seed": {
+                "args": ["object"],
+                "type": null,
+                "MustTerminate": true
+            },
+            "randrange": {
+                "args": ["int", "int"],
+                "type": "int",
+                "MustTerminate": true
+            }
         }
     }
 }

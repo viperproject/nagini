@@ -8,7 +8,8 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 import ast
 import copy
 from collections import OrderedDict
-from typing import Dict, List, Tuple, Union
+from contextlib import contextmanager
+from typing import Dict, Iterator, List, Optional, Tuple, Union
 
 from nagini_contracts.contracts import (
     CONTRACT_FUNCS,
@@ -43,24 +44,30 @@ from nagini_translation.lib.constants import (
     THREAD_START_PRED,
     TUPLE_TYPE,
     BYTEARRAY_TYPE,
+    BYTES_TYPE,
     TYPE_TYPE,
 )
 from nagini_translation.lib.errors import rules
+from nagini_translation.lib.resolver import (
+    assigned_type,
+    lookup_scopes,
+    name_scope,
+    resolves_to_builtin,
+)
 from nagini_translation.lib.program_nodes import (
-    chain_cond_exp,
+    Exit,
     GenericType,
     MethodType,
-    OptionalType,
     PythonClass,
     PythonIOOperation,
     PythonMethod,
     PythonModule,
     PythonType,
+    PythonNode,
     PythonVar,
     UnionType,
-    toposort_classes,
-    chain_if_stmts,
     SilverType,
+    same_in_cases,
 )
 from nagini_translation.lib.typedefs import (
     Expr,
@@ -71,16 +78,27 @@ from nagini_translation.lib.typedefs import (
 )
 from nagini_translation.lib.util import (
     get_body_indices,
+    get_callee,
     get_func_name,
     InvalidProgramException,
     OldExpressionCollector,
     OldExpressionTransformer,
+    pow_operation,
     pprint,
     isStr,
+    unmodeled_builtin_exception,
     UnsupportedException,
 )
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
+
+
+# The builtins that are only modelled for one number of positional arguments.
+BUILTIN_ARITY = {'isinstance': 2, 'type': 1, 'len': 1, 'id': 1, 'str': 1,
+                 'int': 1, 'float': 1, 'bool': 1}
+
+CALL_OF_VALUE = ('call of a value that is not a function, method or class, '
+                 'e.g. a parameter of type Callable')
 
 
 class CallTranslator(CommonTranslator):
@@ -88,7 +106,6 @@ class CallTranslator(CommonTranslator):
 
     def _translate_isinstance(self, node: ast.Call,
                               ctx: Context) -> StmtsAndExpr:
-        assert len(node.args) == 2
         target = self.get_target(node.args[1], ctx)
         type_arg_type = self.get_type(node.args[1], ctx)
         stmt, obj = self.translate_expr(node.args[0], ctx)
@@ -132,7 +149,6 @@ class CallTranslator(CommonTranslator):
 
     def _translate_type_func(self, node: ast.Call,
                              ctx: Context) -> StmtsAndExpr:
-        assert len(node.args) == 1
         stmt, obj = self.translate_expr(node.args[0], ctx)
         pos = self.to_position(node, ctx)
         result = self.type_factory.typeof(obj, ctx)
@@ -153,15 +169,20 @@ class CallTranslator(CommonTranslator):
         return stmt, result
 
     def _translate_len(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
-        assert len(node.args) == 1
         stmt, target = self.translate_expr(node.args[0], ctx)
         arg_type = self.get_type(node.args[0], ctx).try_box()
         len_stmt, len_val = self.get_func_or_method_call(arg_type, '__len__', [target],
                                                          [None], node, ctx)
         return stmt + len_stmt, len_val
 
+    def _translate_id(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
+        stmt, target = self.translate_expr(node.args[0], ctx)
+        object_class = ctx.module.global_module.classes['object']
+        id_val = self.get_function_call(object_class, '__id__', [target],
+                                        [None], node, ctx)
+        return stmt, id_val
+
     def _translate_str(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
-        assert len(node.args) == 1
         stmt, target = self.translate_expr(node.args[0], ctx)
         arg_type = self.get_type(node.args[0], ctx)
         str_stmt, str_val = self.get_func_or_method_call(arg_type, '__str__', [target],
@@ -170,7 +191,6 @@ class CallTranslator(CommonTranslator):
 
 
     def _translate_int(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
-        assert len(node.args) == 1
         stmt, target = self.translate_expr(node.args[0], ctx)
         arg_type = self.get_type(node.args[0], ctx)
         str_stmt, str_val = self.get_func_or_method_call(arg_type, '__int__', [target],
@@ -178,7 +198,6 @@ class CallTranslator(CommonTranslator):
         return stmt + str_stmt, str_val
 
     def _translate_float(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
-        assert len(node.args) == 1
         if isStr(node.args[0]):
             string_val = node.args[0].value
             try:
@@ -190,7 +209,6 @@ class CallTranslator(CommonTranslator):
         raise UnsupportedException(node, msg)
 
     def _translate_bool(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
-        assert len(node.args) == 1
         stmt, target = self.translate_expr(node.args[0], ctx)
         arg_type = self.get_type(node.args[0], ctx)
         bool_stmt, bool_val = self.get_func_or_method_call(arg_type, '__bool__', [target],
@@ -296,13 +314,12 @@ class CallTranslator(CommonTranslator):
         current_type = result_type
         while current_type:
             if isinstance(current_type, GenericType):
-                vars_args = zip(current_type.python_class.type_vars.items(),
+                vars_args = zip(current_type.python_class.type_vars.values(),
                                 current_type.type_args)
-                for (name, var), arg in vars_args:
+                for var, arg in vars_args:
                     literal = self.type_factory.translate_type_literal(arg, pos,
                                                                        ctx)
-                    key = (var.target_type.name, name)
-                    ctx.bound_type_vars[key] = literal
+                    ctx.bound_type_vars[var.key] = literal
             current_type = current_type.superclass
 
         fields = list(target_class.python_class.all_fields)
@@ -404,9 +421,9 @@ class CallTranslator(CommonTranslator):
         stmts = []
         if node.args:
             assert len(node.args) == 1
-            arg_stmt, arg_val = self.translate_expr(node.args[0], ctx)
+            arg_stmt, contents, arg_type = self.translate_without_none(node.args[0],
+                                                                       node, ctx)
             stmts.extend(arg_stmt)
-            contents = arg_val
         list_class = ctx.module.global_module.classes[LIST_TYPE]
         res_var = ctx.current_function.create_variable('list',
                                                        list_class, self.translator)
@@ -415,12 +432,8 @@ class CallTranslator(CommonTranslator):
                                            [], targets, node, ctx)
         stmts.extend(constr_call)
         # Inhale the type of the newly created list (including type arguments)
-        list_type = self.get_type(node, ctx)
-        if node._parent:
-            if isinstance(node._parent, ast.Assign) and len(node._parent.targets) == 1:
-                list_type = self.get_type(node._parent.targets[0], ctx)
-            elif isinstance(node._parent, ast.AnnAssign):
-                list_type = self.get_type(node._parent.target, ctx)
+        list_type = (assigned_type(node, LIST_TYPE, *lookup_scopes(ctx)) or
+                     self.get_type(node, ctx))
         position = self.to_position(node, ctx)
         info = self.no_info(ctx)
         result_var = res_var.ref(node, ctx)
@@ -436,12 +449,29 @@ class CallTranslator(CommonTranslator):
             content_field = self.viper.FieldAccess(result_var, seq_field, position, info)
             stmts.append(self.viper.FieldAssign(content_field, havoc_var.ref(), position,
                                                 info))
-            arg_type = self.get_type(node.args[0], ctx)
             arg_seq, _ = self.get_sequence(arg_type, contents, None, node, ctx, position)
             res_seq, _ = self.get_sequence(list_type, result_var, None, node, ctx, position)
             seq_equal = self.viper.EqCmp(arg_seq, res_seq, position, info)
             stmts.append(self.viper.Inhale(seq_equal, position, info))
         return stmts, result_var
+
+    def _translate_tuple(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
+        """
+        tuple() of nothing, or of an iterable: the tuple of the elements iterating
+        over the iterable gives (resolver._tuple_call_type has their type).
+        """
+        tuple_class = ctx.module.global_module.classes[TUPLE_TYPE]
+        if not node.args:
+            return [], self.get_function_call(tuple_class, '__create0__', [], [],
+                                              node, ctx)
+        stmt, arg, arg_type = self.translate_without_none(node.args[0], node, ctx)
+        values, _ = self.get_sequence(arg_type, arg, None, node, ctx)
+        item_type = self.get_type(node, ctx).type_args[0]
+        type_lit = self.type_factory.translate_type_literal(
+            item_type, self.to_position(node, ctx), ctx)
+        args = [values, type_lit, self.get_fresh_int_lit(ctx)]
+        return stmt, self.get_function_call(tuple_class, '__create__', args,
+                                            [None] * len(args), node, ctx)
 
     def _translate_default_factory(self, arg, node: ast.AST,
                                    ctx: Context) -> Tuple[List, Expr, PythonType]:
@@ -469,9 +499,9 @@ class CallTranslator(CommonTranslator):
         stmts = []
         if node.args:
             assert len(node.args) == 1
-            arg_stmt, arg_val = self.translate_expr(node.args[0], ctx)
+            arg_stmt, contents, arg_type = self.translate_without_none(node.args[0],
+                                                                       node, ctx)
             stmts.extend(arg_stmt)
-            contents = arg_val
         set_class = ctx.module.global_module.classes[SET_TYPE]
         res_var = ctx.current_function.create_variable('set',
             set_class, self.translator)
@@ -480,12 +510,8 @@ class CallTranslator(CommonTranslator):
                                            [], targets, node, ctx)
         stmts.extend(constr_call)
         # Inhale the type of the newly created set (including type arguments)
-        set_type = self.get_type(node, ctx)
-        if node._parent:
-            if isinstance(node._parent, ast.Assign) and len(node._parent.targets) == 1:
-                set_type = self.get_type(node._parent.targets[0], ctx)
-            elif isinstance(node._parent, ast.AnnAssign):
-                set_type = self.get_type(node._parent.target, ctx)
+        set_type = (assigned_type(node, SET_TYPE, *lookup_scopes(ctx)) or
+                    self.get_type(node, ctx))
         position = self.to_position(node, ctx)
         info = self.no_info(ctx)
         result_var = res_var.ref(node, ctx)
@@ -501,7 +527,6 @@ class CallTranslator(CommonTranslator):
             content_field = self.viper.FieldAccess(result_var, set_field, position, info)
             stmts.append(self.viper.FieldAssign(content_field, havoc_var.ref(), position,
                                                 info))
-            arg_type = self.get_type(node.args[0], ctx)
             quant_var_name = ctx.actual_function.get_fresh_name('item')
             quant_var = self.viper.LocalVar(quant_var_name, self.viper.Ref, position,
                                             info)
@@ -574,8 +599,7 @@ class CallTranslator(CommonTranslator):
         pos = self.to_position(node, ctx, rules=rules.INHALE_TO_CALL)
         info = self.no_info(ctx)
         result_type = self.get_type(node, ctx)
-        arg_type = self.get_type(node.args[0], ctx)
-        arg_stmt, arg = self.translate_expr(node.args[0], ctx)
+        arg_stmt, arg, arg_type = self.translate_without_none(node.args[0], node, ctx)
         if len(node.args) == 2:
             start_stmt, start = self.translate_expr(node.args[1], ctx, self.viper.Int)
             arg_stmt = arg_stmt + start_stmt
@@ -620,42 +644,47 @@ class CallTranslator(CommonTranslator):
         return arg_stmt + [new_stmt, type_inhale, contents_inhale], new_list.ref(node,
                                                                                  ctx)
 
-    def _translate_bytearray(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
+    def _translate_byte_constructor(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
         """
-        Translates a call to bytearray()
+        Translates a call to bytes() or bytearray() of nothing, or of an int, a
+        list, bytes or a bytearray. bytes() of bytes is its argument.
         """
-        bytearray_class = ctx.module.global_module.classes[BYTEARRAY_TYPE]
-        res_var = ctx.current_function.create_variable('bytearray', bytearray_class, self.translator)
-        targets = [res_var.ref()]
-        result_var = res_var.ref(node, ctx)
-        method_name = None    
-
-        # This could potentially be merged using the "display_name" field
-        # by extending the general code for selecting a specific __init__ call
-        if len(node.args) == 0:
-            call = self.get_method_call(bytearray_class, '__init__', [], [], targets, node, ctx)
-            return call, result_var
-
-        elif len(node.args) == 1:
+        cls = ctx.module.global_module.classes[get_func_name(node)]
+        if node.keywords or len(node.args) > 1:
+            raise UnsupportedException(node, f'Unsupported variant of {cls.name}().')
+        if not node.args and cls.name == BYTES_TYPE:
+            empty = self.viper.EmptySeq(self.viper.Ref, self.to_position(node, ctx), self.no_info(ctx))
+            return [], self.get_function_call(cls, '__create__', [empty, self.get_fresh_int_lit(ctx)],
+                                              [None, None], node, ctx)
+        if not node.args:
+            method_name = '__init__'
+        else:
             arg_type = self.get_type(node.args[0], ctx)
+            if cls.name == BYTES_TYPE and arg_type.name == BYTES_TYPE:
+                return self.translate_expr(node.args[0], ctx)
+            method_name = {INT_TYPE: '__initFromInt__', LIST_TYPE: '__initFromList__',
+                           BYTES_TYPE: '__initFromBytes__',
+                           BYTEARRAY_TYPE: '__initFromBytearray__'}.get(arg_type.name)
+        target_method = cls.get_method(method_name) if method_name else None
+        if target_method is None:
+            raise UnsupportedException(node, f'Unsupported variant of {cls.name}().')
+        res_var = ctx.current_function.create_variable(cls.name, cls, self.translator)
+        arg_stmts, arg_vals, arg_types = self.translate_args(
+            target_method, node.args, node.keywords, node, ctx, implicit_receiver=False)
+        call = self.get_method_call(cls, method_name, arg_vals, arg_types, [res_var.ref()], node, ctx)
+        return arg_stmts + call, res_var.ref(node, ctx)
 
-            if arg_type.name == BYTEARRAY_TYPE:
-                method_name = '__initFromBytearray__'
-
-            if arg_type.name == LIST_TYPE:
-                method_name = '__initFromList__'
-                
-            if arg_type.name == INT_TYPE:
-                method_name = '__initFromInt__'
-            
-        if method_name:
-            target_method = bytearray_class.get_method(method_name)
-            arg_stmts, arg_vals, arg_types = self.translate_args(target_method, node.args, node.keywords, node, ctx)
-            constr_call = self.get_method_call(bytearray_class, method_name, arg_vals, arg_types, targets, node, ctx)
-            return arg_stmts + constr_call, res_var.ref(node, ctx)
-
-        raise UnsupportedException(node, 'Unsupported variant of bytearray().')
-
+    def _translate_pow(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
+        """
+        Translates pow() as the operation it computes, which with a modulus is
+        (b ** e) % m only for ints.
+        """
+        operation = pow_operation(node)
+        int_class = ctx.module.global_module.classes[INT_TYPE]
+        if len(node.args) == 3 and not all(self.get_type(arg, ctx).issubtype(int_class)
+                                           for arg in node.args):
+            raise UnsupportedException(node, 'pow() with a modulus of operands other than ints')
+        return self.translate_expr(operation, ctx)
 
     def _translate_builtin_func(self, node: ast.Call,
                                 ctx: Context) -> StmtsAndExpr:
@@ -663,10 +692,17 @@ class CallTranslator(CommonTranslator):
         Translates a call to a builtin function like len() or isinstance()
         """
         func_name = get_func_name(node)
+        arity = BUILTIN_ARITY.get(func_name)
+        if arity is not None and len(node.args) != arity:
+            raise UnsupportedException(
+                node, '{}() with {} argument(s); only the form with {} is '
+                      'supported'.format(func_name, len(node.args), arity))
         if func_name == 'isinstance':
             return self._translate_isinstance(node, ctx)
         elif func_name == 'super':
             return self._translate_super(node, ctx)
+        elif func_name == 'id':
+            return self._translate_id(node, ctx)
         elif func_name == 'len':
             return self._translate_len(node, ctx)
         elif func_name == 'str':
@@ -681,6 +717,8 @@ class CallTranslator(CommonTranslator):
             return self._translate_set(node, ctx)
         elif func_name == 'list':
             return self._translate_list(node, ctx)
+        elif func_name == TUPLE_TYPE:
+            return self._translate_tuple(node, ctx)
         elif func_name == 'range':
             return self._translate_range(node, ctx)
         elif func_name == 'enumerate':
@@ -689,8 +727,10 @@ class CallTranslator(CommonTranslator):
             return self._translate_type_func(node, ctx)
         elif func_name == 'cast':
             return self._translate_cast_func(node, ctx)
-        elif func_name == 'bytearray':
-            return self._translate_bytearray(node, ctx)
+        elif func_name in (BYTES_TYPE, BYTEARRAY_TYPE):
+            return self._translate_byte_constructor(node, ctx)
+        elif func_name == 'pow':
+            return self._translate_pow(node, ctx)
         else:
             raise UnsupportedException(node, f'unsupported built-in function: {func_name}')
 
@@ -747,24 +787,16 @@ class CallTranslator(CommonTranslator):
             result_var = ctx.current_function.create_variable(
                 target.name + '_res', target.type, self.translator)
             targets.append(result_var.ref())
-        if target.declared_exceptions:
-            error_var = self.get_error_var(node, ctx)
-            targets.append(error_var)
         defined_check = []
-        if target.module is not target.module.global_module:
+        if target.module is not target.module.global_module and not target.interface:
             # Mark the current function as depending on the called method. If we're in
             # a global context, assert that the called method and its dependencies are
-            # defined.
+            # defined. What is modeled in Silver is defined before any code runs.
             self._add_dependencies(node.func, target, ctx)
             if self.is_main_method(ctx) and not target.cls:
                 defined_check = self.assert_global_defined(target, ctx.module, node.func,
                                                            ctx)
-        call = self.create_method_call_node(
-            ctx, target.sil_name, args, targets, position, self.no_info(ctx),
-            target_method=target, target_node=node)
-        if target.declared_exceptions:
-            call = call + self.create_exception_catchers(error_var,
-                ctx.actual_function.try_blocks, node, ctx)
+        call = self.call_method(target, args, targets, position, node, ctx)
         return (defined_check + call,
                 result_var.ref(node, ctx) if result_var else None)
 
@@ -813,6 +845,9 @@ class CallTranslator(CommonTranslator):
         target = self.get_target(node.func, ctx)
         if target:
             return target
+        if isinstance(node.func, ast.Name) and name_scope(node.func, ctx.module.types) == 'local':
+            # A local that Nagini has no variable for, e.g. an except handler's name.
+            raise UnsupportedException(node, CALL_OF_VALUE)
         name = get_func_name(node)
         if name in ctx.module.classes:
             # Constructor call
@@ -830,9 +865,9 @@ class CallTranslator(CommonTranslator):
                     return target_class.get_func_or_method(node.func.attr)
             # Method called on an object
             receiver_class = self.get_type(node.func.value, ctx)
-            # When receiver's type is union, a method call have multiple
-            # targets, therefore None is returned in such cases
-            if isinstance(receiver_class, UnionType):
+            # A module's member that get_target does not find is a native
+            # module's, which is not modeled
+            if isinstance(receiver_class, PythonModule):
                 return None
             target = receiver_class.get_predicate(node.func.attr)
             if not target:
@@ -859,7 +894,8 @@ class CallTranslator(CommonTranslator):
         # If normal
         if not isinstance(called_func, PythonMethod):
             called_func = self.get_target(node.func, ctx)
-        assert isinstance(called_func, PythonMethod)
+        if not isinstance(called_func, PythonMethod):
+            raise UnsupportedException(node, CALL_OF_VALUE)
         if (isinstance(node.func, ast.Attribute) and
                 get_func_name(node.func.value) == 'super'):
             return True
@@ -903,6 +939,9 @@ class CallTranslator(CommonTranslator):
         created and all arguments not bound to any other parameter are put in
         there.
         """
+        for kw in keywords:
+            if kw.arg is None:
+                raise UnsupportedException(kw, 'unpacking a dict into keyword arguments')
         arg_stmts = []
 
         unpacked_args = []
@@ -948,20 +987,11 @@ class CallTranslator(CommonTranslator):
             implicit_receiver = self._has_implicit_receiver_arg(node, ctx)
 
         if target.interface:
-            # For interface functions defined directly in silver, missing arguments
-            # are just set to null.
             if keywords:
                 raise UnsupportedException(node, desc='Keyword arguments in call to '
                                                       'builtin function: ' + target.name)
-            diff = target.nargs - len(unpacked_args)
-            if diff < 0:
-                raise UnsupportedException(node, 'Unsupported version of builtin '
-                                                 'function: ' + target.name)
-            if diff > 0:
-                null = self.viper.NullLit(self.no_position(ctx), self.no_info(ctx))
-                unpacked_args += [null] * diff
-                unpacked_arg_types += [None] * diff
-            return arg_stmts, unpacked_args, unpacked_arg_types
+            return (arg_stmts, *self._interface_args(target, unpacked_args, unpacked_arg_types,
+                                                      implicit_receiver, node, ctx))
 
         nargs = target.nargs
         keys = list(target.args.keys())
@@ -1129,11 +1159,20 @@ class CallTranslator(CommonTranslator):
 
         for stmt in method.node.body[start:end]:
             stmts += self.translate_stmt(stmt, ctx)
+        stmts += self._translate_inline_end(ctx)
 
         ctx.inlined_calls.remove(method)
         ctx.var_aliases = old_var_aliases
         ctx.label_aliases = old_label_aliases
         return stmts, end_label
+
+    def _translate_inline_end(self, ctx: Context) -> List[Stmt]:
+        """
+        Returns the statements for control that reaches the end of the body of
+        the method being inlined.
+        """
+        return self.translate_function_exit(Exit.NORMAL, self.no_position(ctx),
+                                            ctx)
 
     def _inline_call(self, method: PythonMethod, node: ast.Call, is_super: bool,
                      inline_reason: str, ctx: Context) -> StmtsAndExpr:
@@ -1174,10 +1213,10 @@ class CallTranslator(CommonTranslator):
                                                            method.type,
                                                            self.translator)
         optional_error_var = None
-        error_var = self.get_error_var(node, ctx)
         if method.declared_exceptions or method.inline:
+            error_var = self.get_error_var(node, ctx)
             var = PythonVar(ERROR_NAME, None,
-                            ctx.module.global_module.classes['Exception'])
+                            ctx.module.global_module.classes['BaseException'])
             var._ref = error_var
             optional_error_var = var
         old_fold = ctx.ignore_family_folds
@@ -1196,96 +1235,40 @@ class CallTranslator(CommonTranslator):
         ctx.position.pop()
         return stmts, result
 
-    def translate_call_in_union(self, arg_stmts: List[Stmt], args: List[Expr],
-                                arg_types: List[PythonType], rectype: UnionType,
-                                node: ast.Call, ctx: Context,
-                                impure: bool) -> StmtsAndExpr:
-        """
-        Translate a method call or function call when the receiver is of type
-        union. A chain of if-then-else statements or expressions will be used
-        to call the method or function of each class in the union.
-        """
-        pos = self.to_position(node, ctx)
-        info = self.no_info(ctx)
-        guard_stmts_expr = []
-        value_returned = False
-        pure = True
-
-        # For each type in union (subclasses first)
-        for type in toposort_classes(rectype.get_types() - {None}):
-
-            # Create guard checking if receiver is an instance of this type
-            guard = self.var_type_check(node.func.value.id, type, pos, ctx)
-
-            # Translate the method call (method of this type)
-            stmts, expr = self.translate_normal_call(
-                type.get_func_or_method(node.func.attr), arg_stmts, args,
-                arg_types, node, ctx, impure)
-
-            # Stores guard and translated method call as tuple
-            guard_stmts_expr.append((guard, stmts, expr))
-
-            # Calculate properties about the return value
-            value_returned = value_returned or expr is not None
-            pure = pure and len(stmts) == 0
-
-        # Sanitize return value properties
-        assert not pure or value_returned
-
-        if not pure and value_returned:
-
-            # Create a variable to assign the returned value
-            return_var = ctx.current_function.create_variable('return_var',
-                         ctx.module.global_module.classes[OBJECT_TYPE],
-                         self.translator)
-
-            for _, stmts, expr in guard_stmts_expr:
-                if expr is not None:
-
-                    # Assign the returned value to fresh variable
-                    stmts.append(self.viper.LocalVarAssign(return_var.ref(
-                                 node, ctx), expr, pos, info))
-
-        if pure:
-
-            # Chain list of guard and pure expression tuples in an if-then-else
-            # expression
-            guarded_expr = [(guard, expr) for guard, _, expr in guard_stmts_expr]
-            return [], chain_cond_exp(guarded_expr, self.viper, pos, info, ctx)
-        else:
-
-            # Chain guards and blocks in an if-then-else statement
-            guarded_blocks = [(guard, self.translate_block(stmts, pos, info))
-                              for guard, stmts, _ in guard_stmts_expr]
-            return ([chain_if_stmts(guarded_blocks, self.viper, pos, info, ctx)],
-                    return_var._ref if value_returned else None)
-
     def translate_normal_call_node(self, node: ast.Call, ctx: Context,
                                    impure=False) -> StmtsAndExpr:
         """
         Translates a call node which refers to a 'normal' function, method or predicate.
         """
-        arg_stmts, args, arg_types = self._translate_call_args(node, ctx)
+        union = self.union_split(node, ctx)
+        if union:
+            # In each case, the arguments are evaluated between the test of the
+            # receiver's type and the call.
+            called = [type.python_class.get_func_or_method(node.func.attr)
+                      for type in union.receiver_types(node.func.attr, node)]
+            fix_receiver = (bool(node.args or node.keywords) and
+                            any(method and not method.pure for method in called))
+            return self.translate_union_cases(
+                node, union, node,
+                lambda: self.translate_normal_call_node(node, ctx, impure), ctx,
+                fix_receiver)
         target = self._get_call_target(node, ctx)
+        if (isinstance(target, PythonMethod) and target.interface and
+                target.interface_dict.get('folded') and not node.keywords):
+            return self._translate_folded_call(target, node, ctx, impure)
+        arg_stmts, args, arg_types = self._translate_call_args(node, ctx)
         if not target:
-            # Handle method calls when receiver's type is union
-            if isinstance(node.func, ast.Attribute):
-                rectype = self.get_type(node.func.value, ctx)
-                if (isinstance(rectype, UnionType) and
-                        not isinstance(rectype, OptionalType)):
-                    # Check if the call refers to a predicate (family),
-                    # in which case we don't need special treatment.
-                    target_pred = rectype.python_class.get_predicate(node.func.attr)
-                    if target_pred:
-                        return self.translate_normal_call(target_pred, arg_stmts, args,
-                                                          arg_types, node, ctx, impure)
-                    # Otherwise apply special union treatment.
-                    return self.translate_call_in_union(arg_stmts, args, arg_types,
-                                                        rectype, node, ctx, impure)
-
             # Must be a function that exists (otherwise mypy would complain)
             # we don't know, so probably some builtin we don't support yet.
-            msg = 'Unsupported builtin function'
+            func_name = get_func_name(node)
+            if (isinstance(node.func, ast.Name) and
+                    unmodeled_builtin_exception(node.func.id)):
+                raise UnsupportedException(
+                    node, 'builtin exceptions ({}) can only be '
+                          'constructed in a raise statement, Exsures, or '
+                          'except clause.'.format(node.func.id))
+            msg = ("Unsupported builtin function '{}'".format(func_name)
+                   if func_name else 'Unsupported builtin function')
             if ctx.actual_function.method_type == MethodType.class_method:
                 msg += ' or indirect call of classmethod argument'
             raise UnsupportedException(node, msg + '.')
@@ -1294,6 +1277,46 @@ class CallTranslator(CommonTranslator):
                                                    arg_stmts, ctx)
         return self.translate_normal_call(target, arg_stmts, args, arg_types, node, ctx,
                                           impure)
+
+    def _interface_args(self, target: PythonMethod, args: List[Expr],
+                        arg_types: List[PythonType], implicit_receiver: bool,
+                        node: ast.AST, ctx: Context) -> Tuple[List[Expr], List[PythonType]]:
+        """
+        The arguments of a call of an interface function defined directly in
+        silver: those it lacks are null, and more than it models are an error.
+        """
+        # The receiver of a method call is not among the arguments but fills the
+        # first declared parameter; count it, or extra arguments beyond the
+        # modeled arity are silently dropped downstream.
+        diff = target.nargs - len(args) - (1 if implicit_receiver else 0)
+        if diff < 0:
+            modeled = target.nargs - (1 if implicit_receiver else 0)
+            raise UnsupportedException(
+                node, 'call to builtin function {} with {} argument(s); '
+                      'Nagini models only {}.'.format(target.name, len(args), modeled))
+        null = self.viper.NullLit(self.no_position(ctx), self.no_info(ctx))
+        return args + [null] * diff, arg_types + [None] * diff
+
+    def _translate_folded_call(self, target: PythonMethod, node: ast.Call,
+                               ctx: Context, impure: bool) -> StmtsAndExpr:
+        """
+        Translates a call without keywords of a function builtins.json marks as
+        `folded`, a binary global one whose call with more positional arguments,
+        after unpacking, is the left fold of it: f(a, b, c) is f(f(a, b), c).
+        """
+        implicit_receiver = self._has_implicit_receiver_arg(node, ctx)
+        stmts, args, arg_types = self.translate_args(None, node.args, [], node, ctx)
+        if len(args) <= target.nargs:
+            args, arg_types = self._interface_args(target, args, arg_types,
+                                                   implicit_receiver, node, ctx)
+            return self.translate_normal_call(target, stmts, args, arg_types, node, ctx, impure)
+        assert target.nargs == 2 and not implicit_receiver, target.name + ' is folded but not binary'
+        result, result_type = args[0], arg_types[0]
+        for arg, arg_type in zip(args[1:], arg_types[1:]):
+            stmts, result = self.translate_normal_call(target, stmts, [result, arg],
+                                                       [result_type, arg_type], node, ctx, impure)
+            result_type = target.type
+        return stmts, result
 
     def translate_normal_call(self, target: PythonMethod, arg_stmts: List[Stmt],
                               args: List[Expr], arg_types: List[PythonType],
@@ -1388,7 +1411,7 @@ class CallTranslator(CommonTranslator):
                 target_name = family_root.get_predicate(name).sil_name
             perm = self.viper.FullPerm(position, self.no_info(ctx))
             if not impure:
-                raise InvalidProgramException(node, 'invalid.contract.position')
+                raise InvalidProgramException(node, 'permission.in.pure.context')
             return arg_stmts, self.create_predicate_access(target_name, args,
                                                            perm, node, ctx)
         elif target.pure:
@@ -1425,7 +1448,7 @@ class CallTranslator(CommonTranslator):
         'statement' flag is set.
         """
 
-        is_name = isinstance(node.func, ast.Name)
+        is_name = isinstance(get_callee(node), ast.Name)
 
         if is_name:
             func_name = get_func_name(node)
@@ -1446,6 +1469,9 @@ class CallTranslator(CommonTranslator):
             elif func_name in OBLIGATION_CONTRACT_FUNCS:
                 return self.translate_obligation_contractfunc_call(node, ctx, impure)
             elif func_name in BUILTINS:
+                if resolves_to_builtin(node.func, ctx.module.types) is False:
+                    # A definition of the program shadows the builtin.
+                    return self.translate_normal_call_node(node, ctx, impure)
                 return self._translate_builtin_func(node, ctx)
             elif func_name == "Thread":
                 return self._translate_thread_creation(node, ctx)
@@ -1516,7 +1542,7 @@ class CallTranslator(CommonTranslator):
             assert_none = self.viper.Assert(is_none, group_none_pos, info)
             thread_arg_stmts.append(assert_none)
 
-        target = self.get_target(target_arg, ctx)
+        target = self._thread_target(target_arg, ctx)
         if not isinstance(target, PythonMethod):
             raise InvalidProgramException(node, 'invalid.thread.creation')
         if target.pure or target.predicate:
@@ -1538,6 +1564,47 @@ class CallTranslator(CommonTranslator):
             else:
                 raise InvalidProgramException(node, 'invalid.thread.creation')
         return thread_arg_stmts, meth_args, target
+
+    @contextmanager
+    def thread_target_context(self, method: PythonMethod, thread: Expr,
+                              pos: Position, ctx: Context) -> Iterator[List[Stmt]]:
+        """
+        Translates in the context of ``method`` as the target of ``thread``: its
+        parameters are aliases of the thread's arguments, and its type variables
+        are bound to their values for those. Yields statements that set the
+        aliases and inhale what the thread's creation checked about the
+        arguments' types.
+        """
+        info = self.no_info(ctx)
+        stmts = []
+        arg_vars = {}
+        for index, (name, arg) in enumerate(method._args.items()):
+            arg_var = ctx.current_function.create_variable('thread_arg', arg.type,
+                                                          self.translator)
+            arg_vars[name] = arg_var
+            index_lit = self.viper.IntLit(index, pos, info)
+            arg_func = self.viper.DomainFuncApp(GET_ARG_FUNC, [thread, index_lit],
+                                                self.viper.Ref, pos, info, THREAD_DOMAIN)
+            stmts.append(self.viper.LocalVarAssign(arg_var.ref(), arg_func, pos, info))
+        arg_refs = [arg_var.ref() for arg_var in arg_vars.values()]
+        with ctx.additional_aliases(arg_vars):
+            with ctx.type_vars_bound(self.type_var_values(method, arg_refs, ctx)):
+                arg_types = self.argument_type_checks(method, arg_refs, ctx, boxed=True)
+                stmts.extend(self.viper.Inhale(check, pos, info) for check in arg_types)
+                yield stmts
+
+    def _thread_target(self, node: ast.expr, ctx: Context) -> Optional[PythonNode]:
+        """
+        What ``node``, a thread's target method, refers to: of a method of a
+        receiver of union type, the one of each case, if the same.
+        """
+        target = self.get_target(node, ctx)
+        if target is None and isinstance(node, ast.Attribute):
+            receiver_type = self.get_type(node.value, ctx)
+            if isinstance(receiver_type, PythonType):
+                target = same_in_cases(receiver_type,
+                                       lambda case: case.python_class.get_func_or_method(node.attr))
+        return target
 
     def _translate_thread_creation(self, node: ast.Call,
                                    ctx: Context) -> StmtsAndExpr:
@@ -1574,17 +1641,21 @@ class CallTranslator(CommonTranslator):
         arg_stmts = []
         arg_assumptions = self.viper.TrueLit(pos, info)
         arg_type_checks = self.viper.TrueLit(pos, info)
-        method_args = list(target._args.values())
+        arg_vals = []
         for i, arg in enumerate(meth_args):
             arg_stmt, arg_val = self.translate_expr(arg, ctx, self.viper.Ref)
             arg_stmts.extend(arg_stmt)
+            arg_vals.append(arg_val)
             index = self.viper.IntLit(i, pos, info)
             arg_func = self.viper.DomainFuncApp(GET_ARG_FUNC, [thread, index],
                                                 self.viper.Ref, pos, info, THREAD_DOMAIN)
             func_equal = self.viper.EqCmp(arg_func, arg_val, pos, info)
             arg_assumptions = self.viper.And(arg_assumptions, func_equal, pos, info)
-            arg_type_check = self.type_check(arg_val, method_args[i].type, pos, ctx)
-            arg_type_checks = self.viper.EqCmp(arg_type_checks, arg_type_check, pos, info)
+        with ctx.type_vars_bound(self.type_var_values(target, arg_vals, ctx)):
+            for arg_type_check in self.argument_type_checks(target, arg_vals, ctx,
+                                                            boxed=True):
+                arg_type_checks = self.viper.And(arg_type_checks, arg_type_check, pos,
+                                                 info)
 
         method_id_type = self.viper.DomainType(METHOD_ID_DOMAIN, {}, [])
         thread_method = self.viper.DomainFuncApp(GET_METHOD_FUNC, [thread],
@@ -1616,7 +1687,7 @@ class CallTranslator(CommonTranslator):
         # Resolve list of possible target methods.
         method_options = []
         for arg in node.args:
-            target = self.get_target(arg, ctx)
+            target = self._thread_target(arg, ctx)
             if not (isinstance(target, PythonMethod) and not target.pure and
                         not target.predicate):
                 raise InvalidProgramException(node, 'invalid.thread.start')
@@ -1704,7 +1775,7 @@ class CallTranslator(CommonTranslator):
         # Resolve list of possible thread target methods.
         method_options = []
         for arg in node.args:
-            target = self.get_target(arg, ctx)
+            target = self._thread_target(arg, ctx)
             if not (isinstance(target, PythonMethod) and not target.pure and
                         not target.predicate):
                 raise InvalidProgramException(node, 'invalid.thread.join')
@@ -1739,58 +1810,43 @@ class CallTranslator(CommonTranslator):
         actual_method = self.viper.DomainFuncApp(GET_METHOD_FUNC, [thread],
                                                  method_id_type, pos, info, THREAD_DOMAIN)
 
-        # Set arg aliases with types
-        for index, arg in enumerate(method._args.values()):
-            arg_var = ctx.current_function.create_variable('thread_arg', arg.type,
-                                                          self.translator)
-            ctx.set_alias(arg.name, arg_var)
-            id = self.viper.IntLit(index, pos, info)
-            arg_func = self.viper.DomainFuncApp(GET_ARG_FUNC, [thread, id],
-                                                self.viper.Ref, pos, info,
-                                                THREAD_DOMAIN)
-            method_stmts.append(self.viper.LocalVarAssign(arg_var.ref(), arg_func,
-                                                          pos, info))
-            method_stmts.append(self.viper.Inhale(self.type_check(arg_var.ref(),
-                                                                  arg.type, pos, ctx,
-                                                                  inhale_exhale=False),
-                                                  pos, info))
-        if method.type:
-            ctx.set_alias(RESULT_NAME, res_var)
-            res_var.type = method.type
+        with self.thread_target_context(method, thread, pos, ctx) as arg_stmts:
+            method_stmts.extend(arg_stmts)
+            if method.type:
+                ctx.set_alias(RESULT_NAME, res_var)
+                res_var.type = method.type
 
-        # Set old values
-        collector = OldExpressionCollector()
-        normalizer = OldExpressionTransformer()
-        normalizer.arg_names = [arg for arg in method._args]
-        for post, _ in method.postcondition:
-            collector.visit(post)
-        for old in collector.expressions:
-            print_old = normalizer.visit(copy.deepcopy(old))
-            key = pprint(print_old)
-            id = self.viper.IntLit(self._get_string_value(key), pos, info)
-            old_func = self.viper.DomainFuncApp(GET_OLD_FUNC, [thread, id],
-                                                self.viper.Ref, pos, info,
-                                                THREAD_DOMAIN)
-            ctx.set_old_expr_alias(key, old_func)
-            old_type = self.get_type(old, ctx)
-            method_stmts.append(self.viper.Inhale(self.type_check(old_func,
-                                                                  old_type, pos, ctx,
-                                                                  inhale_exhale=False),
-                                                  pos, info))
+            # Set old values
+            collector = OldExpressionCollector()
+            normalizer = OldExpressionTransformer()
+            normalizer.arg_names = [arg for arg in method._args]
+            for post, _ in method.postcondition:
+                collector.visit(post)
+            for old in collector.expressions:
+                print_old = normalizer.visit(copy.deepcopy(old))
+                key = pprint(print_old)
+                id = self.viper.IntLit(self._get_string_value(key), pos, info)
+                old_func = self.viper.DomainFuncApp(GET_OLD_FUNC, [thread, id],
+                                                    self.viper.Ref, pos, info,
+                                                    THREAD_DOMAIN)
+                ctx.set_old_expr_alias(key, old_func)
+                old_type = self.get_type(old, ctx)
+                method_stmts.append(self.viper.Inhale(self.type_check(old_func,
+                                                                      old_type, pos, ctx,
+                                                                      inhale_exhale=False),
+                                                      pos, info))
 
-        post_assertion = self.viper.TrueLit(pos, info)
-        ctx.inlined_calls.append(method)
+            post_assertion = self.viper.TrueLit(pos, info)
+            ctx.inlined_calls.append(method)
 
-        # Translate postcondition
-        for post, _ in method.postcondition:
-            _, post_val = self.translate_expr(post, ctx, target_type=self.viper.Bool,
-                                              impure=True)
-            post_assertion = self.viper.And(post_assertion, post_val, pos, info)
+            # Translate postcondition
+            for post, _ in method.postcondition:
+                _, post_val = self.translate_expr(post, ctx, target_type=self.viper.Bool,
+                                                  impure=True)
+                post_assertion = self.viper.And(post_assertion, post_val, pos, info)
 
-        ctx.inlined_calls.pop()
-        ctx.clear_old_expr_aliases()
-        for name in method._args:
-            ctx.remove_alias(name)
+            ctx.inlined_calls.pop()
+            ctx.clear_old_expr_aliases()
         ctx.remove_alias(RESULT_NAME)
         ctx.ignore_waitlevel_constraints = False
 

@@ -20,15 +20,11 @@ from nagini_translation.lib.typedefs import (
 
 
 def find_method_by_sil_name(ctx: Context, sil_name: str) -> PythonMethod:
-    """Find Python method from the global module based on its Silver name."""
+    """Find Python method from the global module, its classes or the native
+    modules based on its Silver name."""
     module = ctx.module.global_module
-    methods = module.methods
-    for method in methods.values():
-        if method.sil_name == sil_name:
-            return method
-    classes = module.classes
-    for cls in classes.values():
-        for method in cls.methods.values():
+    for container in [module, *module.classes.values(), *module.native_modules.values()]:
+        for method in container.methods.values():
             if method.sil_name == sil_name:
                 return method
     return None

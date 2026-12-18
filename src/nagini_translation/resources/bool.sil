@@ -51,7 +51,7 @@ function int___and__(self: Ref, other: Ref): Ref
     ensures result ==
     ((issubtype(typeof(self), bool()) && issubtype(typeof(other), bool())) ?
         __prim__bool___box__(bool___unbox__(self) && bool___unbox__(other)) :
-        __prim__int___box__(fromBVInt(andBVInt(toBVInt(int___unbox__(self)), toBVInt(int___unbox__(other))))))
+        __prim__int___box__(fromBVIntSigned(andBVInt(toBVInt(int___unbox__(self)), toBVInt(int___unbox__(other))))))
 
 function int___rand__(self: Ref, other: Ref): Ref
     decreases _
@@ -78,7 +78,7 @@ function int___or__(self: Ref, other: Ref): Ref
     ensures result ==
     ((issubtype(typeof(self), bool()) && issubtype(typeof(other), bool())) ?
         __prim__bool___box__(bool___unbox__(self) || bool___unbox__(other)) :
-        __prim__int___box__(fromBVInt(orBVInt(toBVInt(int___unbox__(self)), toBVInt(int___unbox__(other))))))
+        __prim__int___box__(fromBVIntSigned(orBVInt(toBVInt(int___unbox__(self)), toBVInt(int___unbox__(other))))))
 
 function int___ror__(self: Ref, other: Ref): Ref
     decreases _
@@ -105,7 +105,7 @@ function int___xor__(self: Ref, other: Ref): Ref
     ensures result ==
     ((issubtype(typeof(self), bool()) && issubtype(typeof(other), bool())) ?
         __prim__bool___box__(bool___unbox__(self) != bool___unbox__(other)) :
-        __prim__int___box__(fromBVInt(xorBVInt(toBVInt(int___unbox__(self)), toBVInt(int___unbox__(other))))))
+        __prim__int___box__(fromBVIntSigned(xorBVInt(toBVInt(int___unbox__(self)), toBVInt(int___unbox__(other))))))
 
 function int___rxor__(self: Ref, other: Ref): Ref
     decreases _
@@ -152,24 +152,25 @@ function __shift_factor64(amount: Int): Int
                    __shift_factor32(amount - 32) * __shift_factor32(32)
 }
 
+function __shift_factor(amount: Int): Int
+    decreases _
+    requires 0 <= amount
+    ensures result > 0
+{
+    amount <= 64 ? __shift_factor64(amount) :
+                   __shift_factor64(64) * __shift_factor(amount - 64)
+}
+
 function __prim__int___lshift__(self: Int, other: Int): Int
     decreases _
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= 64 || self >= _INT_MIN)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= 64 || self <= _INT_MAX)
     requires @error("Negative shift count.")(other >= 0)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= _INT_MAX)
 {
-    0 <= other <= 64 ? self * __shift_factor64(other) :
-    self >= 0 ? fromBVInt(shlBVInt(toBVInt(self), toBVInt(other))) :
-    -fromBVInt(shlBVInt(toBVInt(-self), toBVInt(other))) 
+    self * __shift_factor(other)
 }
 
 function __prim__int___rlshift__(self: Int, other: Int): Int
     decreases _
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= 64 || self >= _INT_MIN)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= 64 || self <= _INT_MAX)
     requires @error("Negative shift count.")(other >= 0)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= _INT_MAX)
 {
     __prim__int___lshift__(self, other)
 }
@@ -178,46 +179,30 @@ function int___lshift__(self: Ref, other: Ref): Ref
     decreases _
     requires issubtype(typeof(self), int())
     requires issubtype(typeof(other), int())
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(self), bool()) ==> int___unbox__(other) <= 64 || int___unbox__(self) >= _INT_MIN)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(self), bool()) ==> int___unbox__(other) <= 64 || int___unbox__(self) <= _INT_MAX)
     requires @error("Negative shift count.")(!issubtype(typeof(other), bool()) ==> int___unbox__(other) >= 0)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(other), bool()) ==> int___unbox__(other) <= _INT_MAX)
 {
     __prim__int___box__(__prim__int___lshift__(int___unbox__(self), int___unbox__(other)))
 }
-
 
 function int___rlshift__(self: Ref, other: Ref): Ref
     decreases _
     requires issubtype(typeof(self), int())
     requires issubtype(typeof(other), int())
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(self), bool()) ==> int___unbox__(other) <= 64 || int___unbox__(self) >= _INT_MIN)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(self), bool()) ==> int___unbox__(other) <= 64 || int___unbox__(self) <= _INT_MAX)
     requires @error("Negative shift count.")(!issubtype(typeof(other), bool()) ==> int___unbox__(other) >= 0)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(other), bool()) ==> int___unbox__(other) <= _INT_MAX)
 {
     int___lshift__(self, other)
 }
 
 function __prim__int___rshift__(self: Int, other: Int): Int
     decreases _
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= 64 || self >= _INT_MIN)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= 64 || self <= _INT_MAX)
     requires @error("Negative shift count.")(other >= 0)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= _INT_MAX)
 {
-    
-    0 <= other <= 64 ? self / __shift_factor64(other) :
-    self >= 0 ? fromBVInt(shrBVInt(toBVInt(self), toBVInt(other))) :
-    -fromBVInt(shrBVInt(toBVInt(-self), toBVInt(other)))
+    self \ __shift_factor(other)
 }
 
 function __prim__int___rrshift__(self: Int, other: Int): Int
     decreases _
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= 64 || self >= _INT_MIN)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= 64 || self <= _INT_MAX)
     requires @error("Negative shift count.")(other >= 0)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(other <= _INT_MAX)
 {
     __prim__int___rshift__(self, other)
 }
@@ -226,23 +211,16 @@ function int___rshift__(self: Ref, other: Ref): Ref
     decreases _
     requires issubtype(typeof(self), int())
     requires issubtype(typeof(other), int())
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(self), bool()) ==> int___unbox__(other) <= 64 || int___unbox__(self) >= _INT_MIN)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(self), bool()) ==> int___unbox__(other) <= 64 || int___unbox__(self) <= _INT_MAX)
     requires @error("Negative shift count.")(!issubtype(typeof(other), bool()) ==> int___unbox__(other) >= 0)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(other), bool()) ==> int___unbox__(other) <= _INT_MAX)
 {
     __prim__int___box__(__prim__int___rshift__(int___unbox__(self), int___unbox__(other)))
 }
-
 
 function int___rrshift__(self: Ref, other: Ref): Ref
     decreases _
     requires issubtype(typeof(self), int())
     requires issubtype(typeof(other), int())
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(self), bool()) ==> int___unbox__(other) <= 64 || int___unbox__(self) >= _INT_MIN)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(self), bool()) ==> int___unbox__(other) <= 64 || int___unbox__(self) <= _INT_MAX)
     requires @error("Negative shift count.")(!issubtype(typeof(other), bool()) ==> int___unbox__(other) >= 0)
-    requires @error("Bitwise operations on ints can only be performed in the range set by the --int-bitops-size setting (default: 8 bits).")(!issubtype(typeof(other), bool()) ==> int___unbox__(other) <= _INT_MAX)
 {
     int___rshift__(self, other)
 }
@@ -325,6 +303,7 @@ function int___eq__(self: Ref, other: Ref): Bool
     ensures issubtype(typeof(other), int()) ==> result == int___unbox__(self) == int___unbox__(other)
     ensures issubtype(typeof(other), int()) ==> result == object___eq__(self, other)
     ensures issubtype(typeof(other), float()) ==> result == float___eq__(self, other)
+    ensures result == object___eq__(self, other)
 
 
 function bool___eq__(self: Ref, other: Ref): Bool
@@ -425,7 +404,7 @@ function int___floordiv__(self: Int, other: Int): Int
     decreases _
     requires @error("Divisor may be zero.")(other != 0)
 {
-    self \ other
+    other > 0 ? self \ other : (-self) \ (-other)
 }
 
 function int___truediv__(self: Int, other: Int): Ref
@@ -438,7 +417,7 @@ function int___mod__(self: Int, other: Int): Int
     decreases _
     requires other != 0
 {
-    self % other
+    other > 0 ? self % other : -((-self) % (-other))
 }
 
 function int___pos__(self: Ref): Ref
@@ -487,6 +466,8 @@ domain __ObjectEquality {
 
 }
 
+define __seq_ref_contains(sr, item) (exists __e: Ref :: object___eq__(item, __e) && __e in sr)
+
 function Place___eq__(self: Ref, other: Ref): Bool
     decreases _
     ensures result == (self == other)
@@ -504,6 +485,7 @@ function max(a: Ref, b: Ref): Int
     requires issubtype(typeof(a), list(int())) ==> acc(a.list_acc, 1/100) && list___len__(a) > 0
     ensures issubtype(typeof(a), int()) ==> result == ((int___unbox__(a) > int___unbox__(b)) ? int___unbox__(a) : int___unbox__(b))
     ensures issubtype(typeof(a), list(int())) ==> list___contains__(a, __prim__int___box__(result))
+    ensures issubtype(typeof(a), list(int())) ==> forall i: Int :: { a.list_acc[i] } 0 <= i && i < |a.list_acc| && issubtype(typeof(a.list_acc[i]), int()) ==> int___unbox__(a.list_acc[i]) <= result
 
 function min(a: Ref, b: Ref): Int
     decreases _
@@ -512,6 +494,7 @@ function min(a: Ref, b: Ref): Int
     requires issubtype(typeof(a), list(int())) ==>  acc(a.list_acc, 1/100) && list___len__(a) > 0
     ensures issubtype(typeof(a), int()) ==> result == ((int___unbox__(a) > int___unbox__(b)) ? int___unbox__(b) : int___unbox__(a))
     ensures issubtype(typeof(a), list(int())) ==> list___contains__(a, __prim__int___box__(result))
+    ensures issubtype(typeof(a), list(int())) ==> forall i: Int :: { a.list_acc[i] } 0 <= i && i < |a.list_acc| && issubtype(typeof(a.list_acc[i]), int()) ==> int___unbox__(a.list_acc[i]) >= result
 
 function abs(a: Int): Int
     decreases _
@@ -550,7 +533,6 @@ function __seq_ref_to_seq_int(sr: Seq[Ref]): Seq[Int]
     ensures sr == Seq() ==> result == Seq()
     ensures forall r: Ref :: {__seq_ref_to_seq_int(Seq(r))} issubtype(typeof(r), int()) ==> __seq_ref_to_seq_int(Seq(r)) == Seq(int___unbox__(r))
     ensures forall sr1: Seq[Ref], sr2: Seq[Ref] :: {__seq_ref_to_seq_int(sr1 ++ sr2)} __seq_ref_to_seq_int(sr1 ++ sr2) == __seq_ref_to_seq_int(sr1) ++ __seq_ref_to_seq_int(sr2)
-    ensures forall i: Int :: {(i in result)} (i in result) ==> (exists j: Int :: 0 <= j < |sr| && typeof(sr[j]) == int() && i == int___unbox__(sr[j]) && sr[j] == __prim__int___box__(i) && (sr[j] in sr))
     ensures forall i: Int :: {(i in result)} (i in result) ==> (exists j: Int :: 0 <= j && j < |sr| && issubtype(typeof(sr[j]), int()) && i == int___unbox__(sr[j]) && (sr[j] in sr))
     decreases _
 

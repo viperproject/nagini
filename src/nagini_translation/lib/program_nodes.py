@@ -19,6 +19,7 @@ from nagini_translation.lib.constants import (
     ERROR_NAME,
     INTERNAL_NAMES,
     MODULE_VARS,
+    OBJECT_TYPE,
     PMSET_TYPE,
     PRIMITIVE_INT_TYPE,
     PRIMITIVE_PREFIX,
@@ -31,6 +32,8 @@ from nagini_translation.lib.constants import (
     PSET_TYPE,
     RESULT_NAME,
     STRING_TYPE,
+    TUPLE_MAX_ARITY,
+    TUPLE_TYPE,
     VIPER_KEYWORDS,
 )
 from nagini_translation.lib.io_checkers import IOOperationBodyChecker
@@ -39,14 +42,15 @@ from nagini_translation.lib.typeinfo import TypeInfo
 from nagini_translation.lib.util import (
     get_column,
     InvalidProgramException,
+    member_access,
     SingletonFreshName,
+    UnsupportedException,
 )
 from nagini_translation.lib.views import (
     CombinedDict,
     IOOperationContentDict,
 )
-from typing import Any, Dict, List, Optional, Set, Tuple
-from toposort import toposort_flatten
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 
 class ContainerInterface(metaclass=ABCMeta):
@@ -72,32 +76,33 @@ class PythonScope:
         self.sil_names = sil_names
         self.superscope = superscope
         self._module = None
+        # For a name already taken: the suffix to try next. Names are never
+        # released, so every smaller suffix is taken.
+        self._next_suffix = {}
+
+    def _naming_scope(self) -> 'PythonScope':
+        """The enclosing scope that holds the Silver names."""
+        scope = self
+        while scope.sil_names is None:
+            scope = scope.superscope
+        return scope
 
     def contains_name(self, name: str) -> bool:
-        if self.sil_names is not None:
-            result = name in self.sil_names
-        else:
-            result = self.superscope.contains_name(name)
-        return result
+        return name in self._naming_scope().sil_names
 
     def get_fresh_name(self, name: str) -> str:
-        if self.contains_name(name):
-            counter = 0
+        scope = self._naming_scope()
+        names = scope.sil_names
+        new_name = name
+        if name in names:
+            counter = scope._next_suffix.get(name, 0)
             new_name = name + '_' + str(counter)
-            while self.contains_name(new_name):
+            while new_name in names:
                 counter += 1
                 new_name = name + '_' + str(counter)
-            self._add_name(new_name)
-            return new_name
-        else:
-            self._add_name(name)
-            return name
-
-    def _add_name(self, new_name: str) -> None:
-        if self.sil_names is not None:
-            self.sil_names.add(new_name)
-        else:
-            self.superscope._add_name(new_name)
+            scope._next_suffix[name] = counter + 1
+        names.add(new_name)
+        return new_name
 
     @property
     def scope_prefix(self) -> List[str]:
@@ -159,15 +164,22 @@ class PythonModule(PythonScope, ContainerInterface, PythonStatementContainer):
         self.global_vars = OrderedDict()
         self.namespaces = OrderedDict()
         self.global_module = global_module
+        self.native_modules = OrderedDict()  # name -> NativeModule, of the global module
         self.type_prefix = type_prefix
         self.from_imports = []
         self.node_factory = node_factory
         self.types = types
         self.type_vars = OrderedDict()
+        # The assignments that define a type alias or a type variable, to the
+        # name they define.
+        self.type_definitions = {}
         self.file = file
         self.defined_var = None
         self.names_var = None
         self.ghost_names = types.ghost_names[type_prefix] if type_prefix in types.ghost_names else set()
+        # The span (util.span) of a collection literal or of a call that mypy
+        # infers the type of -> that type, recorded by the analyzer.
+        self.expr_types = {}
         if global_module and type_prefix != '__main__':
             self.add_builtin_vars()
 
@@ -323,6 +335,18 @@ class PythonModule(PythonScope, ContainerInterface, PythonStatementContainer):
         return CombinedDict([], dicts)
 
 
+class NativeModule(PythonModule):
+    """
+    A module whose methods are modeled in Silver (builtins.json, ``modules``). It
+    has no file and no statements; the Silver name of a method is the module's
+    name and the method's, as in a class.
+    """
+
+    def process(self, translator: 'Translator') -> None:
+        for name, method in self.methods.items():
+            method.process(self.get_fresh_name(self.type_prefix + '_' + name), translator)
+
+
 class PythonNode:
     def __init__(self, name: str, node=None):
         self.node = node
@@ -358,7 +382,90 @@ class PythonType(metaclass=ABCMeta):
         return self
 
     def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
+        """
+        The values that the type variables of the class of a value of this
+        type and of its superclasses have: their type arguments
+        (``class_type_args``), and this type for each class's Self.
+        """
+        result = self.class_type_args()
+        result.update({var: self for var in self.self_types()})
+        return result
+
+    def self_types(self) -> List['TypeVar']:
+        """
+        The Self of the class of a value of this type and of its superclasses:
+        the type of the value in their members.
+        """
+        result = []
+        cls = self.python_class
+        while cls:
+            if cls.self_type:
+                result.append(cls.self_type)
+            cls = cls.superclass.python_class if cls.superclass else None
+        return result
+
+    def class_type_args(self) -> Dict['TypeVar', 'PythonType']:
+        """
+        The type arguments of the class of a value of this type and of its
+        superclasses, by their type variables.
+        """
         return {}
+
+    def splits(self) -> bool:
+        """
+        Whether what a value of this type does depends on which of several
+        types it has: a union's (``UnionType.case_types``).
+        """
+        return False
+
+    def case_types(self) -> List['PythonType']:
+        """The cases of a member access on a receiver of this type: itself."""
+        return [self]
+
+    def value_types(self, none_type: 'PythonClass') -> List['PythonType']:
+        """The types a value of this type may have, ``none_type`` for None."""
+        return [self]
+
+    # The members of a value of this type are those of its class.
+
+    def add_field(self, name: str, node: ast.AST,
+                  type: 'PythonType') -> 'PythonField':
+        return self.python_class.add_field(name, node, type)
+
+    def get_field(self, name: str) -> Optional['PythonField']:
+        return self.python_class.get_field(name)
+
+    def get_method(self, name: str) -> Optional['PythonMethod']:
+        return self.python_class.get_method(name)
+
+    def has_function(self, name: str) -> bool:
+        return self.python_class.has_function(name)
+
+    def get_function(self, name: str) -> Optional['PythonMethod']:
+        return self.python_class.get_function(name)
+
+    def get_func_or_method(self, name: str) -> Optional['PythonMethod']:
+        return self.python_class.get_func_or_method(name)
+
+    def get_compatible_func_or_method(self, name: str, param_types: List['PythonType']) -> Optional['PythonMethod']:
+        return self.python_class.get_compatible_func_or_method(name, param_types)
+
+    @property
+    def all_methods(self) -> Set[str]:
+        return self.python_class.all_methods
+
+    @property
+    def all_static_fields(self) -> Set[str]:
+        return self.python_class.all_static_fields
+
+    def get_predicate(self, name: str) -> Optional['PythonMethod']:
+        return self.python_class.get_predicate(name)
+
+    def get_static_field(self, name: str) -> Optional['PythonVar']:
+        return self.python_class.get_static_field(name)
+
+    def get_contents(self, only_top: bool) -> Dict:
+        return self.python_class.get_contents(only_top)
 
 
 class SilverType(PythonType):
@@ -373,7 +480,7 @@ class SilverType(PythonType):
 
 class TypeVar(PythonType, ContainerInterface):
     """
-    Represents a type variable.
+    Represents a type variable. A value of it has the members of its bound.
     """
 
     def __init__(self, name: str, bound: PythonType,
@@ -393,12 +500,26 @@ class TypeVar(PythonType, ContainerInterface):
         self.type_expr = None
         self.module = module
 
-    def get_contents(self, only_top: bool) -> Dict:
-        return self.bound.get_contents(only_top)
-
     @property
     def python_class(self) -> 'PythonClass':
+        return self.bound.python_class
+
+    @property
+    def superclass(self) -> PythonType:
         return self.bound
+
+    @property
+    def key(self) -> Tuple[str, ...]:
+        """Its key in Context.bound_type_vars."""
+        return (self.target_type.name, self.name) if self.target_type else (self.name,)
+
+    def class_type_args(self) -> Dict['TypeVar', 'PythonType']:
+        return self.bound.class_type_args()
+
+    def issubtype(self, other: PythonType) -> bool:
+        if isinstance(other, UnionType):
+            return subtype_of_union(self, other)
+        return other is self or self.bound.issubtype(other)
 
     def contains_type_var(self) -> bool:
         return True
@@ -446,6 +567,9 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
         self.defined = False
         self._has_classmethod = False
         self.type_vars = OrderedDict()
+        # typing.Self in its body (TypeVar), the type of the object its members
+        # are accessed on; None for a class whose body is not analyzed.
+        self.self_type = None
         # True for built-ins which Nagini treats as non-generic (so type_vars
         # is empty). In particular, if mypy treats them as generic (such as
         # slice) the type arguments are ignored.
@@ -456,10 +580,15 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
         # This flag is set transitively across subclasses.
         self.is_ghost = False # infer
 
-    def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
+    def class_type_args(self) -> Dict['TypeVar', 'PythonType']:
         if self.superclass:
-            return self.superclass.get_bound_type_vars()
+            return self.superclass.class_type_args()
         return {}
+
+    @property
+    def takes_type_args(self) -> bool:
+        """Whether a type of this class has type arguments: tuple's are its items'."""
+        return bool(self.type_vars) or self.name == TUPLE_TYPE
 
     @property
     def all_classes(self) -> OrderedDict[str, 'PythonClass']:
@@ -576,10 +705,13 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
         """
         if name in self.fields:
             field = self.fields[name]
-            if not isinstance(field.type, TypeVar):
+            if (isinstance(field, PythonField) and
+                    not isinstance(field.type, TypeVar)):
                 assert self.types_match(field.type.try_box(), type.try_box())
         elif name in self.static_fields:
             field = self.static_fields[name]
+        elif self.get_static_field(name) and self.get_static_field(name).class_var:
+            field = self.get_static_field(name)
         else:
             field = self.node_factory.create_python_field(name, node,
                                                           type, self)
@@ -658,10 +790,7 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
 
         param_types = [arg.type for arg in func.get_args()]
         for param_type, arg_type in zip(param_types, arg_types):
-            if isinstance(param_type, UnionType):
-                if not any([arg_type.try_box().issubtype(union_type_part.try_box()) for union_type_part in param_type.get_types()]):
-                    return None
-            elif not arg_type.try_box().issubtype(param_type.try_box()):
+            if not arg_type.try_box().issubtype(param_type.try_box()):
                 return None
 
         return func
@@ -752,6 +881,8 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
     def issubtype(self, cls: 'PythonClass') -> bool:
         if cls is self:
             return True
+        if isinstance(cls, UnionType):
+            return subtype_of_union(self, cls)
         if self.superclass is None:
             return False
         return self.superclass.issubtype(cls)
@@ -833,23 +964,31 @@ class GenericType(PythonType):
     Represents a specific instantiation of a generic type, e.g. list[int].
     Provides access to the type arguments (in this case int) and otherwise
     behaves like the underlying PythonClass (in this case list).
+    A tuple type without ``exact_length`` is one of any length whose items
+    have its single type argument (Tuple[int, ...]).
     """
 
-    def __init__(self, cls: PythonClass,
-                 args: List[PythonType]) -> None:
+    def __init__(self, cls: PythonClass, args: List[PythonType],
+                 exact_length: bool = True) -> None:
+        if not isinstance(cls, PythonClass):
+            # Callers occasionally pass an already-instantiated GenericType
+            # (e.g. when re-instantiating with fresh args); every use of
+            # self.cls assumes the underlying class.
+            cls = cls.python_class
         self.name = cls.name
         self.module = cls.module
         self.cls = cls
         self.type_args = args
-        self.exact_length = True
+        self.exact_length = exact_length
 
-    def get_bound_type_vars(self) -> Dict['TypeVar', 'PythonType']:
+    def class_type_args(self) -> Dict['TypeVar', 'PythonType']:
         res = {k: v for (k, v) in zip(self.cls.type_vars.values(), self.type_args)}
-        res.update(self.superclass.get_bound_type_vars())
+        res.update(self.superclass.class_type_args())
         return res
 
     def substitute(self, types: Dict['TypeVar', 'PythonType']):
-        return GenericType(self.cls, [a.substitute(types) for a in self.type_args])
+        return GenericType(self.cls, [a.substitute(types) for a in self.type_args],
+                           self.exact_length)
 
     def contains_type_var(self) -> bool:
         return any([a.contains_type_var() for a in self.type_args if a])
@@ -861,10 +1000,6 @@ class GenericType(PythonType):
     @property
     def sil_name(self) -> str:
         return self.python_class.sil_name
-
-    def add_field(self, name: str, node: ast.AST,
-                  type: 'PythonType') -> 'PythonField':
-        return self.cls.add_field(name, node, type)
 
     @property
     def superclass(self) -> PythonClass:
@@ -878,75 +1013,17 @@ class GenericType(PythonType):
                     args.append(self.type_args[arg.index])
                 else:
                     args.append(arg)
-            result = GenericType(result.cls, args)
+            result = GenericType(result.cls, args, result.exact_length)
         return result
 
-    def get_field(self, name: str) -> Optional['PythonField']:
-        """
-        Returns the field with the given name in this class or a superclass.
-        """
-        return self.python_class.get_field(name)
-
-    def get_method(self, name: str) -> Optional['PythonMethod']:
-        """
-        Returns the method with the given name in this class or a superclass.
-        """
-        return self.python_class.get_method(name)
-
-    def has_function(self, name: str) -> bool:
-        """
-        Check if all types of the generic type have a function with the given
-        name.
-        """
-        if isinstance(self, UnionType):
-            types_set = self.get_types() - {None}
-            result = len(types_set) > 0
-            for type in types_set:
-                result = result and type.python_class.has_function(name)
-            return result
-        else:
-            return self.cls.has_function(name)
-
-    def get_function(self, name: str) -> Optional['PythonMethod']:
-        """
-        Returns the function with the given name in this class or a superclass.
-        """
-        return self.python_class.get_function(name)
-
-    def get_func_or_method(self, name: str) -> Optional['PythonMethod']:
-        """
-        Returns the function or method with the given name in this class or a
-        superclass.
-        """
-        return self.python_class.get_func_or_method(name)
-    
-    def get_compatible_func_or_method(self, name: str, param_types: List[PythonType]) -> Optional['PythonMethod']:
-        return self.python_class.get_compatible_func_or_method(name, param_types)
-
-    @property
-    def all_methods(self) -> Set[str]:
-        return self.python_class.all_methods
-
-    @property
-    def all_static_fields(self) -> Set[str]:
-        return self.python_class.all_static_fields
-
-    def get_predicate(self, name: str) -> Optional['PythonMethod']:
-        """
-        Returns the predicate with the given name in this class or a superclass.
-        """
-        return self.python_class.get_predicate(name)
-
     def issubtype(self, other: PythonType) -> bool:
+        if isinstance(other, UnionType):
+            return subtype_of_union(self, other)
         if isinstance(other, GenericType):
-            if self.python_class.issubtype(other.cls):
-                if self.type_args == other.type_args:
-                    return True
-            return False
+            return (self.python_class.issubtype(other.cls) and
+                    self.type_args == other.type_args and
+                    (self.exact_length or not other.exact_length))
         return self.python_class.issubtype(other)
-
-    def get_contents(self, only_top: bool) -> Dict:
-        return self.python_class.get_contents(only_top)
 
     def __hash__(self) -> int:
         return hash(self.python_class)
@@ -954,7 +1031,8 @@ class GenericType(PythonType):
     def __eq__(self, other) -> bool:
         if not isinstance(other, GenericType):
             return False
-        if self.cls != other.cls or len(self.type_args) != len(other.type_args):
+        if (self.cls != other.cls or len(self.type_args) != len(other.type_args) or
+                self.exact_length != other.exact_length):
             return False
         for my_arg, other_arg in zip(self.type_args, other.type_args):
             if my_arg != other_arg:
@@ -964,17 +1042,17 @@ class GenericType(PythonType):
 
 class UnionType(GenericType):
     """
-    A special case of a generic type for union types. Behaves like any generic
-    type named 'Union' with the given type arguments in most scenarios, but
-    if you look up methods/functions/..., it will give you those offered by
-    the common superclass of all its arguments (which should always exist and
-    be 'object' if there is no other connection).
-    In the special case of an optional type, it will just give you all the
-    members of the non-None option.
+    A union of its type arguments. It has no class of its own: what a value of
+    it does depends on the case it is in (``case_types``), so a member access,
+    operator or special method on one is split on the cases, and asking it
+    for its class (``cls``, and so its members) raises. A value that may be
+    None is checked not to be where None has no such member.
+    ``common_superclass`` is the closest class all its cases share, for the
+    uses that want that.
     """
     def __init__(self, args: List[PythonType]) -> None:
         self.name = 'Union'
-        self._cls = None
+        self._common_superclass = None
         self.module = next(x for x in args if x is not None).module
         self.type_args = args
         self.exact_length = True
@@ -988,23 +1066,57 @@ class UnionType(GenericType):
 
     @property
     def cls(self):
-        if self._cls is None:
-            # Get common supertype of all types in the union.
-            args = self.type_args
-            cls = next(x for x in args if x is not None)
-            if isinstance(cls, GenericType):
-                cls = cls.cls
-            for type_option in args:
-                if type_option:
-                    if isinstance(type_option, GenericType):
-                        type_option = type_option.cls
-                    cls = cls.get_common_superclass(type_option)
-            self._cls = cls
-        return self._cls
+        raise TypeError('{} has no class of its own: split on its cases or take its '
+                        'common_superclass()'.format(type_text(self)))
 
-    @property
-    def python_class(self) -> PythonClass:
-        return self.cls.python_class
+    def common_superclass(self) -> 'PythonClass':
+        """The closest class all its types besides None extend."""
+        if self._common_superclass is None:
+            cls = None
+            for type in self.case_types():
+                type = type.python_class
+                cls = type if cls is None else cls.get_common_superclass(type)
+            self._common_superclass = cls
+        return self._common_superclass
+
+    def may_be_none(self) -> bool:
+        return None in self.get_types()
+
+    def non_none(self) -> PythonType:
+        """The union of its types besides None."""
+        return union_of(self.case_types())
+
+    def value_types(self, none_type: 'PythonClass') -> List[PythonType]:
+        return ([none_type] if self.may_be_none() else []) + self.case_types()
+
+    def covering_args(self, none_type: 'PythonClass') -> List[PythonType]:
+        """
+        Its type arguments, ``none_type`` for None, but a repeated one and a class
+        another one extends: a union is the type of those. Generic types are only
+        compared for equality, as ``GenericType.issubtype`` does not map type
+        arguments through a subclass's bases.
+        """
+        args = [none_type if arg is None else arg for arg in self.type_args]
+        return [arg for i, arg in enumerate(args)
+                if arg not in args[:i] and
+                not (isinstance(arg, PythonClass) and
+                     any(isinstance(other, PythonClass) and other is not arg and
+                         arg.issubtype(other) for other in args))]
+
+    def issubtype(self, other: PythonType) -> bool:
+        """Whether each of its types is a subtype of ``other``."""
+        if self.may_be_none() and not (
+                other.may_be_none() if isinstance(other, UnionType)
+                else other.python_class.name in (OBJECT_TYPE, 'NoneType')):
+            return False
+        return all(type.issubtype(other) for type in self.case_types())
+
+    def __hash__(self) -> int:
+        return hash((frozenset(self.case_types()), self.may_be_none()))
+
+    def __eq__(self, other) -> bool:
+        return (isinstance(other, UnionType) and self.may_be_none() == other.may_be_none() and
+                set(self.case_types()) == set(other.case_types()))
 
     def get_types(self) -> Set[PythonClass]:
         """
@@ -1021,14 +1133,43 @@ class UnionType(GenericType):
                 result |= type.get_types()
         return result
 
+    def splits(self) -> bool:
+        return True
+
+    def case_types(self) -> List[PythonType]:
+        """
+        The cases of a member access on a receiver of this type: each of its
+        types besides None, subclasses first, otherwise in the union's order.
+        """
+        types = []
+        pending = list(self.type_args)
+        while pending:
+            type = pending.pop(0)
+            if isinstance(type, UnionType):
+                pending[:0] = type.type_args
+            elif type is not None and type not in types:
+                types.append(type)
+        result = []
+        while types:
+            type = next(t for t in types
+                        if not any(other.python_class is not t.python_class and
+                                   other.python_class in t.python_class.all_subclasses
+                                   for other in types))
+            result.append(type)
+            types.remove(type)
+        return result
+
+    def receiver_types(self, attr: str, node: ast.AST) -> List[PythonType]:
+        """The cases of a member access of ``attr``, whose classes all have it."""
+        result = self.case_types()
+        for type in result:
+            if not has_member(type.python_class, attr):
+                raise missing_member(attr, type.python_class, node)
+        return result
+
 
 class OptionalType(UnionType):
-    """
-    A special case of a union type for optional types, i.e., unions of some type
-    and NoneType. Will behave like a normal union type. If you look up methods
-    etc., it will behave like its type argument (e.g., Optional[C] would behave
-    like C).
-    """
+    """A union of some type and NoneType."""
     def __init__(self, typ: PythonType) -> None:
         super().__init__([typ])
         self.type_args = [None, typ]
@@ -1036,10 +1177,6 @@ class OptionalType(UnionType):
 
     def substitute(self, types: Dict['TypeVar', 'PythonType']):
         return OptionalType(self.optional_type.substitute(types))
-
-    @property
-    def cls(self):
-        return self.optional_type
 
     def get_types(self) -> Set[PythonClass]:
         """
@@ -1125,7 +1262,6 @@ class PythonMethod(PythonNode, PythonScope, ContainerInterface, PythonStatementC
         self.var_arg = None   # direct
         self.kw_arg = None  # direct
         self.type = None  # infer
-        self.generic_type = -1
         self.result = None  # infer
         self.error_var = None  # infer
         self.declared_exceptions = OrderedDict()  # direct
@@ -1565,6 +1701,18 @@ class PythonExceptionHandler(PythonNode):
         self.exception_name = exception_name
 
 
+class Exit(Enum):
+    """
+    The ways in which control leaves a statement. The value is what the
+    variable of a finally block holds while control is on that way.
+    """
+    NORMAL = 0
+    RETURN = 1
+    RAISE = 2
+    BREAK = 3
+    CONTINUE = 4
+
+
 class PythonTryBlock(PythonNode):
     """
     Represents a try-block, which may include except-blocks, an else-block
@@ -1587,58 +1735,92 @@ class PythonTryBlock(PythonNode):
         self.protected_region = protected_region
         self.finally_var = None
         self.error_var = None
+        self.result_var = None
         self.method = method
         self.node_factory = node_factory
         self.finally_name = None
+        self.entry_names = {}
         self.post_name = None
         self.with_item = None
         self.with_var = None
         self.handler_aliases = {}
         method.labels.append(try_name)
 
-    def get_finally_var(self, translator: 'Translator') -> 'PythonVar':
+    @property
+    def has_finally(self) -> bool:
         """
-        Lazily creates and returns the variable in which we store the
-        information how control flow should proceed after the execution
-        of a finally block. We use a value of 0 to say normal flow, 1 to say
-        we returned normally, i.e. jump to the end of the function asap, 2
-        to say we returned exceptionally, i.e. jump to the end of the function
-        moving through exception handlers.
+        Whether code runs whenever the block is left: a finally block or the
+        exit method of a with block.
         """
-        if self.finally_var:
-            return self.finally_var
-        sil_name = self.method.get_fresh_name('try_finally')
-        global_module = self.method.module.global_module
-        int_type = global_module.classes[PRIMITIVE_INT_TYPE]
-        result = self.node_factory.create_python_var(sil_name, None,
-                                                     int_type)
-        result.process(sil_name, translator)
-        if isinstance(self.method, PythonMethod):
-            self.method.locals[sil_name] = result
-        self.finally_var = result
-        return result
+        return bool(self.finally_block or self.with_item)
 
-    def get_error_var(self, translator: 'Translator') -> 'PythonVar':
+    @property
+    def finally_returns(self) -> bool:
         """
-        Lazily creates and returns the variable in which any exceptions thrown
-        within the block will be stored.
+        Whether the finally block contains a return statement, which assigns
+        the result while that of an earlier return may be pending.
         """
-        if self.error_var:
-            return self.error_var
-        sil_name = self.method.get_fresh_name('error')
-        exc_type = self.method.module.global_module.classes['Exception']
-        result = self.node_factory.create_python_var(sil_name, None,
-                                                     exc_type)
+        return any(isinstance(node, ast.Return)
+                   for stmt in self.finally_block or []
+                   for node in ast.walk(stmt))
+
+    def _create_var(self, name: str, type: 'PythonType',
+                    translator: 'Translator') -> 'PythonVar':
+        sil_name = self.method.get_fresh_name(name)
+        result = self.node_factory.create_python_var(sil_name, None, type)
         result.process(sil_name, translator)
         result.show_in_ce = False
         if isinstance(self.method, PythonMethod):
             self.method.locals[sil_name] = result
-        self.error_var = result
         return result
+
+    def get_finally_var(self, translator: 'Translator') -> 'PythonVar':
+        """
+        Lazily creates and returns the variable that holds, while the finally
+        block runs, the value of the Exit by which the block is being left,
+        which is how control proceeds after the finally block.
+        """
+        if not self.finally_var:
+            global_module = self.method.module.global_module
+            self.finally_var = self._create_var(
+                'try_finally', global_module.classes[PRIMITIVE_INT_TYPE],
+                translator)
+        return self.finally_var
+
+    def get_error_var(self, translator: 'Translator') -> 'PythonVar':
+        """
+        Lazily creates and returns the variable that holds, while the finally
+        block runs, the exception that is raised again after it.
+        """
+        if not self.error_var:
+            global_module = self.method.module.global_module
+            self.error_var = self._create_var(
+                'error', global_module.classes['BaseException'], translator)
+        return self.error_var
+
+    def get_result_var(self, translator: 'Translator') -> Optional['PythonVar']:
+        """
+        Lazily creates and returns the variable that holds, while the finally
+        block runs, the result that is returned after it. There is none if the
+        finally block cannot change the result.
+        """
+        type = getattr(self.method, 'type', None)
+        if not self.result_var and type and self.finally_returns:
+            self.result_var = self._create_var('result', type, translator)
+        return self.result_var
+
+    @property
+    def vars(self) -> List['PythonVar']:
+        """
+        The variables of the block that exist.
+        """
+        return [var for var in (self.finally_var, self.error_var,
+                                self.result_var) if var]
 
     def process(self, translator: 'Translator') -> None:
         self.get_error_var(translator)
         self.get_finally_var(translator)
+        self.get_result_var(translator)
 
 
 class PythonVarBase(PythonNode):
@@ -1726,6 +1908,8 @@ class PythonGlobalVar(PythonVarBase):
         self.module = module
         self.cls = cls
         self.overrides = None
+        # Of a static field: whether it is a ClassVar, which no instance shadows.
+        self.class_var = False
 
     @property
     def is_final(self) -> bool:
@@ -1737,13 +1921,15 @@ class PythonGlobalVar(PythonVarBase):
 
     def process(self, sil_name: str, translator: 'Translator') -> None:
         super().process(sil_name, translator)
-        if self.cls is not None and self.cls.superclass is not None:
-            try:
-                self.overrides = self.cls.superclass.get_contents(False)[self.name]
+        if self.cls is not None:
+            # The member of that name nearest among the superclasses.
+            cls = self.cls.superclass
+            while cls is not None and self.name not in cls.get_contents(False):
+                cls = cls.superclass
+            if cls is not None:
+                self.overrides = cls.get_contents(False)[self.name]
                 if not isinstance(self.overrides, PythonGlobalVar):
                     raise InvalidProgramException(self.node, 'invalid.override')
-            except KeyError:
-                pass
 
 
 class PythonIOExistentialVar(PythonVarBase):
@@ -1990,37 +2176,115 @@ class ProgramNodeFactory:
         return PythonClass(name, superscope, node_factory, node,
                            superclass, interface)
 
-def toposort_classes(class_set: Set[PythonClass]) -> List[PythonClass]:
-    """
-    Topological sorting of classes in a set, ensuring that derived classes
-    precede their base classes in the returned list
-    """
-    map = {}
+def has_member(cls: PythonClass, attr: str) -> bool:
+    return bool(cls.get_field(attr) or cls.get_static_field(attr) or
+                cls.get_func_or_method(attr) or cls.get_predicate(attr))
 
-    for type in class_set:
-        map[type] = set(type.all_subclasses) & class_set
 
-    return list(toposort_flatten(map, False))
+def same_in_cases(type: PythonType, lookup: Callable[[PythonType], Any]) -> Any:
+    """
+    ``lookup`` of ``type``; of a union, its result in each case, if the same,
+    otherwise None.
+    """
+    results = {lookup(case) for case in type.case_types()}
+    return results.pop() if len(results) == 1 else None
+
+
+def subtype_of_union(type: PythonType, union: UnionType) -> bool:
+    """Whether ``type``, which is not a union, is a subtype of one of ``union``'s types."""
+    if type.python_class.name == 'NoneType' and union.may_be_none():
+        return True
+    return any(type.issubtype(case) for case in union.case_types())
+
+
+def tuple_type(tuple_class: PythonClass, items: List[PythonType]) -> GenericType:
+    """
+    The type of a tuple of items of the given types. Longer than the tuples
+    tuple.sil has constructors for, one of a single item type is a tuple of any
+    length of it (ExpressionTranslator.create_tuple).
+    """
+    if len(items) > TUPLE_MAX_ARITY and all(item == items[0] for item in items):
+        return GenericType(tuple_class, [items[0]], exact_length=False)
+    return GenericType(tuple_class, items)
+
+
+def union_of(types: List[PythonType]) -> PythonType:
+    """
+    The union of ``types``, None among them for no value: one type, a union of
+    several, Optional of either if None is among them.
+    """
+    cases = []
+    optional = False
+    for type in types:
+        if isinstance(type, UnionType):
+            optional = optional or None in type.get_types()
+            members = type.case_types()
+        else:
+            optional = optional or type is None
+            members = [] if type is None else [type]
+        cases.extend(member for member in members if member not in cases)
+    if not cases:
+        return None
+    result = cases[0] if len(cases) == 1 else UnionType(cases)
+    return OptionalType(result) if optional else result
+
+
+def type_text(type: PythonType) -> str:
+    """The type as it is written in Python."""
+    if type is None:
+        return 'None'
+    if isinstance(type, OptionalType):
+        return 'Optional[{}]'.format(type_text(type.optional_type))
+    if isinstance(type, UnionType):
+        return 'Union[{}]'.format(', '.join(type_text(arg) for arg in type.type_args))
+    if isinstance(type, GenericType) and type.type_args:
+        return '{}[{}]'.format(type.python_class.name,
+                               ', '.join(type_text(arg) for arg in type.type_args))
+    return type.name
+
+
+def missing_member(attr: str, cls: PythonClass, node: ast.AST) -> UnsupportedException:
+    """
+    The error for an access of ``attr`` on a receiver of a union type, one of
+    whose cases, ``cls``, has no such member.
+    """
+    builtin = cls
+    while builtin and not (builtin.interface and builtin.name != OBJECT_TYPE):
+        builtin = builtin.superclass and builtin.superclass.python_class
+    if builtin is None:
+        missing = "{1} has no '{0}'"
+    elif builtin is cls:
+        missing = "the builtin {1}'s '{0}' is not modeled"
+    else:
+        missing = "{1} extends the builtin {2}, whose '{0}' is not modeled"
+    message = ("'{0}' of a receiver that may be a {1}: " + missing).format(
+        attr, cls.name, builtin and builtin.name)
+    receiver, _ = member_access(node)
+    if receiver is not None and not isinstance(receiver, ast.Name):
+        message += ' (isinstance narrows only the type of a local variable)'
+    return UnsupportedException(node, message)
+
 
 def chain_if_stmts(guarded_blocks: List[Tuple[Expr, Stmt]],
                    viper, position, info, ctx) -> Stmt:
     """
     Receives a list of tuples each one containing a guard and a guarded
-    block and produces an equivalent chain of if statements.
+    block and produces an equivalent chain of if statements, in which the
+    last block runs when no other guard holds.
     """
     assert(guarded_blocks)
-    guard, then_block = guarded_blocks[0]
     if len(guarded_blocks) == 1:
-        else_block = viper.Seqn([], position, info) # Empty block
-    else:
-        else_block = chain_if_stmts(guarded_blocks[1:], viper, position, info, ctx)
+        return guarded_blocks[0][1]
+    guard, then_block = guarded_blocks[0]
+    else_block = chain_if_stmts(guarded_blocks[1:], viper, position, info, ctx)
     return viper.If(guard, then_block, else_block, position, info)
 
 def chain_cond_exp(guarded_expr: List[Tuple[Expr, Expr]],
                    viper, position, info, ctx) -> Expr:
     """
     Receives a list of tuples each one containing a guard and a guarded
-    expression and produces an equivalent chain of conditional expressions.
+    expression and produces an equivalent chain of conditional expressions,
+    in which the last expression is taken when no other guard holds.
     """
     if len(guarded_expr) == 1:
         return guarded_expr[0][1]

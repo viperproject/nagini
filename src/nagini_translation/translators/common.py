@@ -6,6 +6,8 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
 import ast
+import builtins
+import itertools
 
 from abc import ABCMeta
 from nagini_translation.lib.constants import (
@@ -13,6 +15,7 @@ from nagini_translation.lib.constants import (
     ASSERTING_FUNC,
     COMBINE_NAME_FUNC,
     DICT_TYPE,
+    END_LABEL,
     FLOAT_TYPE,
     INT_TYPE,
     IS_DEFINED_FUNC,
@@ -31,26 +34,26 @@ from nagini_translation.lib.constants import (
     SET_TYPE,
     SINGLE_NAME,
     TYPE_TYPE,
-    UNION_TYPE,
 )
 from nagini_translation.lib.context import Context
 from nagini_translation.lib.errors import rules
 from nagini_translation.lib.program_nodes import (
     chain_cond_exp,
     chain_if_stmts,
-    OptionalType,
+    has_member,
     PythonClass,
     PythonField,
-    PythonIOOperation,
     PythonMethod,
     PythonModule,
     PythonNode,
     PythonType,
     PythonVar,
-    toposort_classes,
+    type_text,
     UnionType,
+    Exit,
+    PythonTryBlock,
 )
-from nagini_translation.lib.resolver import get_target as do_get_target
+from nagini_translation.lib.resolver import get_target as do_get_target, lookup_scopes
 from nagini_translation.lib.typedefs import (
     Expr,
     FuncApp,
@@ -60,14 +63,16 @@ from nagini_translation.lib.typedefs import (
     StmtsAndExpr,
 )
 from nagini_translation.lib.util import (
-    get_surrounding_try_blocks,
+    get_exit_frames,
     InvalidProgramException,
     isStr,
+    member_access,
+    pprint,
     string_to_int,
     UnsupportedException
 )
 from nagini_translation.translators.abstract import AbstractTranslator
-from typing import List, Tuple, Union
+from typing import Callable, List, Optional, Set, Tuple, Union
 
 
 class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
@@ -166,11 +171,13 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                                                 position=e.pos())
         return result
 
-    def to_bool(self, e: Expr, ctx: Context, node: ast.AST = None) -> Expr:
+    def to_bool(self, e: Expr, ctx: Context, node: ast.AST = None,
+                node_type: PythonType = None) -> Expr:
         """
         Converts the given expression to an expression of the Silver type Bool
         if it isn't already, either by calling __bool__ on an object and
         possibly unboxing the result, or by undoing a previous boxing operation.
+        The type of e is node_type if given, else that of node.
         """
         # Avoid wrapping non-pure expressions (leads to errors within Silver's
         # Consistency object)
@@ -186,7 +193,8 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         result = e
         call_bool = True
         if node:
-            node_type = self.get_type(node, ctx)
+            if not node_type:
+                node_type = self.get_type(node, ctx)
             if node_type.name == 'bool':
                 call_bool = False
             if call_bool:
@@ -353,7 +361,7 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         info = self.no_info(ctx)
         module_set = module.names_var[1]
         # A nested class is referred to as Outer.Inner, and that is the
-        # combined name extract_identifiers builds for the dependency check, so
+        # combined name extract_identifier builds for the dependency check, so
         # it has to be defined under that name rather than under 'Inner'.
         name_parts = [declaration.name]
         scope = getattr(declaration, 'superscope', None)
@@ -419,20 +427,11 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         return self.viper.DomainFuncApp(COMBINE_NAME_FUNC, [boxed_prefix, boxed_name],
                                         name_type, pos, info, NAME_DOMAIN)
 
-    def extract_identifiers(self, ref: ast.AST, pos: Position,
-                            info: Info) -> List[Expr]:
+    def extract_identifier(self, ref: ast.AST, pos: Position,
+                           info: Info) -> Optional[Expr]:
         """
-        Returns a list containing all names contained by the given reference.
+        The name the given reference gives, if any.
         """
-        res = []
-        if isinstance(ref, ast.Subscript):
-            if isinstance(ref.value, ast.Name) and ref.value.id in ('Optional', 'Union'):
-                if not isinstance(ref.slice, ast.Tuple):
-                    return self.extract_identifiers(ref.slice, pos, info)
-                for e in ref.slice.elts:
-                    res.extend(self.extract_identifiers(e, pos, info))
-                return res
-
         decl_id = None
         for name in reversed(self._get_name_parts(ref)):
             current = self.viper.IntLit(self._get_string_value(name), pos,
@@ -441,9 +440,35 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                 decl_id = current
             else:
                 decl_id = self._combine_names(current, decl_id, pos, info)
-        if decl_id:
-            return [decl_id]
-        return []
+        return decl_id
+
+    @staticmethod
+    def _is_runtime_defined(declaration: PythonNode) -> bool:
+        """
+        True for class declarations without a defining statement in any analyzed
+        module whose name the Python runtime supplies itself (e.g. unmodeled
+        builtin exception classes like ValueError). These names are defined
+        before any module-level code runs, so definedness checks for them must
+        trivially succeed; no module's names-set ever contains them, so an
+        emitted set-membership check would be unsatisfiable instead.
+        """
+        cls = getattr(declaration, 'python_class', None)
+        return (isinstance(cls, PythonClass) and cls.node is None and
+                hasattr(builtins, cls.name))
+
+    def named_class_deps(self, expr: ast.expr, module: PythonModule,
+                         ctx: Context) -> Set[Tuple[ast.AST, PythonClass, PythonModule]]:
+        """
+        The classes the type expression ``expr`` names, which evaluating it reads,
+        as definition dependencies.
+        """
+        deps = set()
+        for node in ast.walk(expr):
+            if isinstance(node, (ast.Name, ast.Attribute)):
+                target = self.get_target(node, ctx)
+                if isinstance(target, PythonClass) and not target.interface:
+                    deps.add((node, target, module))
+        return deps
 
     def _get_global_definedness_conditions(self, declaration: PythonNode,
                                            module: PythonModule, ref_node: ast.AST,
@@ -457,11 +482,12 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         pos = self.to_position(ref_node, ctx, error_string=msg)
         info = self.no_info(ctx)
         module_set = module.names_var[1]
-        decl_ids = self.extract_identifiers(ref_node, pos, info)
+        decl_id = self.extract_identifier(ref_node, pos, info)
         contains = self.viper.TrueLit(pos, info)
-        for decl_id in decl_ids:
-            contains = self.viper.And(contains, self._is_defined(decl_id, module_set, pos,
-                                                                 info), pos, info)
+        if decl_id is not None and not self._is_runtime_defined(declaration):
+            contains = self.viper.And(contains,
+                                      self._is_defined(decl_id, module_set, pos, info),
+                                      pos, info)
         deps = set()
         if isinstance(declaration, (PythonMethod, PythonClass)):
             called = declaration
@@ -473,21 +499,22 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         pos = self.to_position(ref_node, ctx, error_string=msg)
         deps_defined = self.viper.TrueLit(pos, info)
         for ref, decl, mod, *conds in deps:
+            if self._is_runtime_defined(decl):
+                continue
             module_set = mod.names_var[1]
-            decl_ids = self.extract_identifiers(ref, pos, info)
-            for decl_id in decl_ids:
-                contains_dep = self._is_defined(decl_id, module_set, pos, info)
-                for cond in conds:
-                    # Iterate over conditions (PythonNodes); the dependency must be
-                    # defined if all such PythonNodes are currently defined in their
-                    # respective modules.
-                    module_set = cond.module.names_var[1]
-                    decl_id = self.viper.IntLit(self._get_string_value(cond.name), pos,
-                                                info)
-                    cond_contains = self._is_defined(decl_id, module_set, pos, info)
-                    contains_dep = self.viper.Implies(cond_contains, contains_dep, pos,
-                                                      info)
-                deps_defined = self.viper.And(deps_defined, contains_dep, pos, info)
+            decl_id = self.extract_identifier(ref, pos, info)
+            if decl_id is None:
+                continue
+            contains_dep = self._is_defined(decl_id, module_set, pos, info)
+            for cond in conds:
+                # Iterate over conditions (PythonNodes); the dependency must be
+                # defined if all such PythonNodes are currently defined in their
+                # respective modules.
+                cond_set = cond.module.names_var[1]
+                cond_id = self.viper.IntLit(self._get_string_value(cond.name), pos, info)
+                cond_contains = self._is_defined(cond_id, cond_set, pos, info)
+                contains_dep = self.viper.Implies(cond_contains, contains_dep, pos, info)
+            deps_defined = self.viper.And(deps_defined, contains_dep, pos, info)
 
         return contains, deps_defined
 
@@ -533,7 +560,6 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         Wraps the given expression into a new expression that checks that the given
         declaration and all its dependencies are currently defined in the given module.
         """
-        info = self.no_info(ctx)
         msg = 'Name "' + declaration.name + '" is defined'
         pos = self.to_position(ref_node, ctx, error_string=msg,
                                rules=rules.GLOBAL_NAME_NOT_DEFINED)
@@ -542,19 +568,57 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                                     rules=rules.DEPENDENCIES_NOT_DEFINED)
         name, deps = self._get_global_definedness_conditions(declaration, module,
                                                              ref_node, ctx)
-        assertion_param_decl = self.viper.LocalVarDecl('ass',
-                                                       self.viper.Bool, pos,
-                                                       info)
-        var_param_decl = self.viper.LocalVarDecl('val', self.viper.Ref, pos, info)
-        # We use an asserting function instead of Viper's asserting expression because that gives us
-        # a better error message (directly on the function application, not on the surrounding statement).
-        deps_func = self.viper.FuncApp(ASSERTING_FUNC, [val, deps], deps_pos, info,
-                                       self.viper.Ref, [var_param_decl,
-                                                        assertion_param_decl])
-        name_func = self.viper.FuncApp(ASSERTING_FUNC, [deps_func, name], pos, info,
-                                       self.viper.Ref, [var_param_decl,
-                                                        assertion_param_decl])
-        return name_func
+        return self.asserting(self.asserting(val, deps, deps_pos, ctx), name, pos, ctx)
+
+    def asserting(self, value: Expr, assertion: Expr, position: Position,
+                  ctx: Context) -> Expr:
+        """
+        ``value``, a reference, where ``assertion`` is checked to hold: an
+        application of an asserting function, which unlike Viper's asserting
+        expression reports a failure at its own position, not at the
+        surrounding statement.
+        """
+        info = self.no_info(ctx)
+        value_decl = self.viper.LocalVarDecl('val', self.viper.Ref, position, info)
+        assertion_decl = self.viper.LocalVarDecl('ass', self.viper.Bool, position, info)
+        return self.viper.FuncApp(ASSERTING_FUNC, [value, assertion], position, info,
+                                  self.viper.Ref, [value_decl, assertion_decl])
+
+    def not_none(self, value: Expr, value_text: str, node: ast.AST,
+                 ctx: Context) -> Expr:
+        """
+        ``value``, ``value_text`` in the source, checked not to be None where
+        ``node`` uses it; in a trigger, which is not evaluated, unchecked.
+        """
+        if ctx.in_trigger:
+            return value
+        position = self.to_position(node, ctx, error_string=value_text,
+                                    rules=rules.VALUE_NONE)
+        value = self.to_ref(value, ctx)
+        not_none = self.viper.NeCmp(value, self.viper.NullLit(position, self.no_info(ctx)),
+                                    position, self.no_info(ctx))
+        return self.asserting(value, not_none, position, ctx)
+
+    def without_none(self, value: Expr, type: PythonType, value_text: str,
+                     node: ast.AST, ctx: Context) -> Tuple[Expr, PythonType]:
+        """
+        ``value`` of ``type`` used as a value of a type without None: if it
+        may be None, checked not to be, with that type.
+        """
+        if isinstance(type, UnionType) and type.may_be_none():
+            return self.not_none(value, value_text, node, ctx), type.non_none()
+        return value, type
+
+    def translate_without_none(self, node: ast.expr, use: ast.AST,
+                               ctx: Context) -> Tuple[List[Stmt], Expr, PythonType]:
+        """
+        The translation and the type of ``node``, whose value ``use`` uses as
+        a value of a type without None (``without_none``).
+        """
+        stmts, value = self.translate_expr(node, ctx)
+        value, type = self.without_none(value, self.get_type(node, ctx), pprint(node),
+                                        use, ctx)
+        return stmts, value, type
 
     def is_main_method(self, ctx: Context) -> bool:
         """
@@ -576,7 +640,7 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         """
         position = self.no_position(ctx)
         info = self.no_info(ctx)
-        if arg_type.name == UNION_TYPE:
+        if isinstance(arg_type, UnionType):
             first_arg = self.normalize_type(arg_type.type_args[0], ctx)
             result = self.type_factory.translate_type_literal(first_arg,
                                                               position, ctx)
@@ -597,6 +661,12 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
     def get_func_or_method_call(self, receiver: PythonType, func_name: str,
                                 args: List[Expr], arg_types: List[Expr],
                                 node: ast.AST, ctx: Context) -> StmtsAndExpr:
+        if receiver.splits():
+            return self._split_receiver(
+                receiver, func_name, None, args,
+                lambda case_type, args: self.get_func_or_method_call(
+                    case_type, func_name, args, arg_types, node, ctx),
+                node, ctx)
         if receiver.has_function(func_name):
             call = self.get_function_call(receiver, func_name, args, arg_types, node, ctx)
             return [], call
@@ -631,7 +701,7 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         info = self.no_info(ctx)
         res_trigger = None
         res_contains = None
-        if not (isinstance(dom_type, UnionType) or isinstance(dom_type, OptionalType)):
+        if not dom_type.splits():
             if dom_type.name in (DICT_TYPE, SET_TYPE, PSEQ_TYPE, PSET_TYPE):
                 contains_constructor_trigger = self.viper.AnySetContains
                 if dom_type.name == DICT_TYPE:
@@ -674,7 +744,7 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         position = position if position else self.to_position(node, ctx)
         info = self.no_info(ctx)
         res_trigger = None
-        if not isinstance(receiver, UnionType) or isinstance(receiver, OptionalType):
+        if not receiver.splits():
             if receiver.name == LIST_TYPE:
                 seq_ref = self.viper.SeqType(self.viper.Ref)
                 field = self.viper.Field('list_acc', seq_ref, position, info)
@@ -701,7 +771,7 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         position = position if position else self.to_position(node, ctx)
         info = self.no_info(ctx)
         int_type = INT_TYPE
-        if not isinstance(receiver, UnionType) or isinstance(receiver, OptionalType):
+        if not receiver.splits():
             if receiver.name == BYTEARRAY_TYPE:
                 seq_int = self.viper.SeqType(self.viper.Int)
                 field = self.viper.Field('bytearray_acc', seq_int, position, info)
@@ -771,6 +841,186 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                                   self.no_info(ctx), type, formal_args)
         return call
 
+    def union_split(self, node: ast.expr, ctx: Context) -> Optional[UnionType]:
+        """
+        The type of the receiver of ``node``, an access or a call of a member,
+        if ``node`` is translated as a case split on it: a union, the member
+        that of each case.
+        """
+        receiver, _ = member_access(node)
+        if receiver is None:
+            return None
+        type = self.get_type(receiver, ctx)
+        if (isinstance(type, UnionType) and type.splits() and
+                not self.get_target(node, ctx)):
+            return type
+        return None
+
+    def translate_union_cases(self, member: ast.expr, type: UnionType, node: ast.AST,
+                              translate: Callable[[], StmtsAndExpr], ctx: Context,
+                              fix_receiver: bool = False,
+                              check_none: bool = True) -> StmtsAndExpr:
+        """
+        Translates ``node`` as a case split on the type of the receiver of
+        ``member``, an access or a call of a member in it, of union ``type``:
+        ``translate`` translates ``node`` in each case, with the receiver of
+        that case's type. A receiver that may be None is a case if NoneType has
+        the member, and otherwise checked not to be None; without
+        ``check_none``, None is neither. With ``fix_receiver``, the receiver is
+        stored in a variable first, so what ``translate`` evaluates before
+        using it cannot change it.
+        """
+        receiver, attr = member_access(member)
+        stmts, value = self.translate_expr(receiver, ctx)
+        type.receiver_types(attr, node)  # Rejects a case without the member.
+        if not check_none and type.may_be_none():
+            type = type.non_none()
+
+        def translate_case(values: List[Expr], types: List[PythonType]) -> StmtsAndExpr:
+            with ctx.union_case(receiver, types[0], values[0]):
+                return translate()
+
+        case_stmts, result = self.split_operands(
+            [(pprint(receiver), value, type)], translate_case,
+            lambda case: has_member(case.python_class, attr), node, ctx,
+            fix=fix_receiver)
+        return stmts + case_stmts, result
+
+    def split_operands(self, operands: List[Tuple[str, Expr, PythonType]],
+                       translate: Callable[[List[Expr], List[PythonType]], StmtsAndExpr],
+                       defined: Callable[..., bool], node: ast.AST, ctx: Context,
+                       position: Position = None, fix: bool = False) -> StmtsAndExpr:
+        """
+        ``translate`` of the values and types of ``operands`` of ``node``, each
+        its text in the source, its value and its type, for an operation that
+        ``defined`` says is defined for operands of which types: on an operand
+        of a union type, a case split on its value's type, in which
+        ``translate`` gets the case's type for it. An operand that may be None
+        has the case NoneType unless the operation is defined for no cases
+        with it None; it is then checked not to be None, as are the operands
+        that are None in cases for which the operation is not defined. With
+        ``fix``, the values, so checked, are stored in variables first, so what
+        ``translate`` evaluates before using them cannot change them.
+        """
+        none_type = ctx.module.global_module.classes['NoneType']
+        values = [value for _, value, _ in operands]
+        optional = [type.splits() and type.may_be_none() for _, _, type in operands]
+        cases = [type.value_types(none_type) for _, _, type in operands]
+
+        def checked(index: int) -> Expr:
+            return self.not_none(values[index], operands[index][0], node, ctx)
+
+        for index in range(len(operands)):
+            with_none = cases[:index] + [[none_type]] + cases[index + 1:]
+            if optional[index] and not any(defined(*types)
+                                           for types in itertools.product(*with_none)):
+                cases[index].remove(none_type)
+                values[index] = checked(index)
+        stmts = []
+        if fix:
+            object_class = ctx.module.global_module.classes[OBJECT_TYPE]
+            for index, value in enumerate(values):
+                var = ctx.current_function.create_variable('operand', object_class,
+                                                           self.translator)
+                stmts.append(self.viper.LocalVarAssign(var.ref(), value,
+                                                       self.to_position(node, ctx),
+                                                       self.no_info(ctx)))
+                values[index] = var.ref()
+
+        def split(index: int, types: List[PythonType]) -> StmtsAndExpr:
+            if index == len(operands):
+                nones = [operand for operand, type in enumerate(types)
+                         if optional[operand] and type is none_type]
+                if not nones or defined(*types):
+                    return translate(values, types)
+                # Translated as if the operands that are None were not, which fails.
+                return translate([checked(operand) if operand in nones else value
+                                  for operand, value in enumerate(values)],
+                                 [cases[operand][1] if operand in nones else type
+                                  for operand, type in enumerate(types)])
+            if len(cases[index]) == 1:
+                return split(index + 1, types + cases[index])
+            return self.split_cases(values[index], operands[index][0], cases[index],
+                                    lambda case_type: split(index + 1, types + [case_type]),
+                                    node, ctx, position)
+        split_stmts, result = split(0, [])
+        return stmts + split_stmts, result
+
+    def split_cases(self, value: Expr, value_text: str, case_types: List[PythonType],
+                    translate_case: Callable[[PythonType], StmtsAndExpr],
+                    node: ast.AST, ctx: Context,
+                    position: Position = None) -> StmtsAndExpr:
+        """
+        Translates a case split on the type of ``value``, which is
+        ``value_text`` in the source: ``translate_case`` translates the case of
+        each of ``case_types``, which are tested in order, the last one not.
+        """
+        position = self.to_position(node, ctx) if position is None else position
+        info = self.no_info(ctx)
+        cases = []
+        for case_type in case_types:
+            case_stmts, case_expr = translate_case(case_type)
+            guard_position = self.to_position(
+                node, ctx, error_string='isinstance({}, {})'.format(
+                    value_text, type_text(case_type)))
+            guard = self.type_check(value, case_type, guard_position, ctx)
+            cases.append((guard, case_stmts, case_expr))
+        exprs = [case_expr for _, _, case_expr in cases]
+        has_value = any(expr is not None for expr in exprs)
+        if has_value:
+            # A case without a value gives None.
+            exprs = [self.viper.NullLit(position, info) if expr is None else expr
+                     for expr in exprs]
+        if not any(case_stmts for _, case_stmts, _ in cases):
+            if not has_value:
+                return [], None
+            if len({expr.typ() for expr in exprs}) > 1:
+                exprs = [self.to_ref(expr, ctx) for expr in exprs]
+            guarded_exprs = [(guard, expr) for (guard, _, _), expr in zip(cases, exprs)]
+            return [], chain_cond_exp(guarded_exprs, self.viper, position, info, ctx)
+        result = None
+        if has_value:
+            object_class = ctx.module.global_module.classes[OBJECT_TYPE]
+            result = ctx.current_function.create_variable('union_result', object_class,
+                                                          self.translator).ref()
+        guarded_blocks = []
+        for (guard, case_stmts, _), expr in zip(cases, exprs):
+            if has_value:
+                case_stmts = case_stmts + [self.viper.LocalVarAssign(
+                    result, self.to_ref(expr, ctx), position, info)]
+            guarded_blocks.append((guard, self.translate_block(case_stmts, position, info)))
+        return [chain_if_stmts(guarded_blocks, self.viper, position, info, ctx)], result
+
+    def _split_receiver(self, receiver: PythonType, name: str, function: Optional[bool],
+                        args: List[Expr],
+                        translate_case: Callable[[PythonType, List[Expr]], StmtsAndExpr],
+                        node: ast.AST, ctx: Context,
+                        position: Position = None) -> StmtsAndExpr:
+        """
+        A call of the special method ``name`` (a function, a method, or with
+        ``function`` None either) with ``args``, the first a receiver of union
+        type ``receiver``, as a split on the receiver's type: ``translate_case``
+        translates it in each case, given the arguments. None is a case if
+        NoneType has the method.
+        """
+        receiver.receiver_types(name, node)  # Rejects a case without the member.
+
+        def defined(type: PythonType) -> bool:
+            cls = type.python_class
+            method = (cls.get_func_or_method(name) if function is None
+                      else cls.get_function(name) if function
+                      else cls.get_method(name))
+            return bool(method)
+
+        return self.split_operands(
+            [(self._receiver_text(node), args[0], receiver)],
+            lambda values, types: translate_case(types[0], values + list(args[1:])),
+            defined, node, ctx, position)
+
+    def _receiver_text(self, node: Optional[ast.AST]) -> str:
+        """The receiver of the special method that implements ``node``."""
+        return 'receiver of ' + pprint(node) if node else 'receiver'
+
     def get_function_call(self, receiver: PythonType,
                           func_name: str, args: List[Expr],
                           arg_types: List[PythonType], node: ast.AST,
@@ -779,30 +1029,17 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
         """
         Creates a function application of the function called func_name, with
         the given receiver and arguments. Boxes arguments if necessary, and
-        unboxed the result if needed as well. When the receiver is of union
-        type, a function call application is created for each type in the
-        union with its respective guard.
+        unboxed the result if needed as well. A receiver that may be of
+        several types gets a function application for each, with its guard
+        (``_split_receiver``).
         """
-        if receiver and type(receiver) is UnionType:
-            position = self.to_position(node, ctx) if position is None else position
-            guarded_functions = []
-            for cls in toposort_classes(receiver.get_types() - {None}):
-
-                # Create guard checking if receiver is an instance of this class
-                guard = self.type_check(args[0], cls, position, ctx)
-
-                # Translate the function call on this particular receiver's class
-                function = self.get_function_call(cls, func_name, args,
-                                                  arg_types, node, ctx,
-                                                  position)
-
-                # Stores guard and translated function call as tuple in a list
-                guarded_functions.append((guard, function))
-
-            # Chain list of guard and function call tuples in an if-then-else
-            # expression
-            return chain_cond_exp(guarded_functions, self.viper, position,
-                                  self.no_info(ctx), ctx)
+        if receiver.splits():
+            _, result = self._split_receiver(
+                receiver, func_name, True, args,
+                lambda case_type, args: ([], self.get_function_call(
+                    case_type, func_name, args, arg_types, node, ctx, position)),
+                node, ctx, position)
+            return result
         else:
             if func_name == '__eq__':
                 func_cls = receiver.get_function(func_name).cls
@@ -839,6 +1076,9 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
             func = ctx.module.methods[func_name]
         if not func:
             raise InvalidProgramException(node, 'unknown.method.called')
+        if func.interface and len(args) > len(func.get_args()):
+            raise UnsupportedException(
+                node, 'this call arity is not supported by the builtin model')
         actual_args = []
         for arg, param, _ in zip(args, func.get_args(), arg_types):
             if param.type.name == PRIMITIVE_BOOL_TYPE:
@@ -848,11 +1088,8 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
             else:
                 actual_arg = self.to_ref(arg, ctx)
             actual_args.append(actual_arg)
-        sil_name = func.sil_name
-        call = self.create_method_call_node(
-            ctx, sil_name, actual_args, targets, self.to_position(node, ctx),
-            self.no_info(ctx), target_method=func, target_node=node)
-        return call
+        return self.call_method(func, actual_args, targets,
+                                self.to_position(node, ctx), node, ctx)
 
     def get_method_call(self, receiver: PythonType,
                         func_name: str, args: List[Expr],
@@ -862,57 +1099,137 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                         ctx: Context) -> List[Stmt]:
         """
         Creates a method call to the method called func_name, with the given
-        receiver and arguments. Boxes arguments if necessary. When the receiver
-        is of union type, a method call is created for each type in the union
-        with its respective guard.
+        receiver and arguments. Boxes arguments if necessary. A receiver that
+        may be of several types gets a method call for each, with its guard
+        (``_split_receiver``).
         """
-        position = self.to_position(node, ctx)
-        info = self.no_info(ctx)
-        if receiver and type(receiver) is UnionType:
-            guarded_methods = []
-            for cls in toposort_classes(receiver.get_types() - {None}):
-
-                # Create guard checking if receiver is an instance of this class
-                guard = self.type_check(args[0], cls, position, ctx)
-
-                # Translate the method call on this particular receiver's class
-                method = self._get_method_call(cls, func_name, list(args), arg_types,
-                                               list(targets), node, ctx)
-
-                # Translated method call into a block
-                block = self.translate_block(method, position, info)
-
-                # Stores guard and translated method call as tuple in a list
-                guarded_methods.append((guard, block))
-
-            # Chain list of guard and function call tuples in an if-then-else
-            # statement
-            return [chain_if_stmts(guarded_methods, self.viper, position, info, ctx)]
+        if receiver.splits():
+            stmts, _ = self._split_receiver(
+                receiver, func_name, False, args,
+                lambda case_type, args: (self.get_method_call(
+                    case_type, func_name, args, arg_types, list(targets), node,
+                    ctx), None),
+                node, ctx)
+            return stmts
         else:
-            # Pass-through
             return self._get_method_call(receiver, func_name, args, arg_types,
                                          targets, node, ctx)
+
+    def call_method(self, target: PythonMethod, args: List[Expr],
+                    targets: List['silver.ast.LocalVarRef'],
+                    position: 'silver.ast.Position', node: ast.AST,
+                    ctx: Context) -> List[Stmt]:
+        """
+        Calls the impure method target, assigning its result to targets. An
+        exception it raises goes to the handlers protecting node or to the
+        caller.
+        """
+        if not target.declared_exceptions:
+            return self.create_method_call_node(
+                ctx, target.sil_name, args, targets, position, self.no_info(ctx),
+                target_method=target, target_node=node)
+        error_var = self.get_error_var(node, ctx)
+        call = self.create_method_call_node(
+            ctx, target.sil_name, args, targets + [error_var], position,
+            self.no_info(ctx), target_method=target, target_node=node)
+        return call + self.create_exception_catchers(
+            error_var, ctx.actual_function.try_blocks, node, ctx)
 
     def get_error_var(self, stmt: ast.AST,
                       ctx: Context) -> 'silver.ast.LocalVarRef':
         """
-        Returns the error variable of the try-block protecting stmt, otherwise
-        the error return variable of the surrounding function, otherwise
-        creates a new local variable of type Exception.
+        Returns the variable that holds the exception the current function is
+        raising at stmt, until a handler catches it or the function is left.
         """
-        tries = get_surrounding_try_blocks(ctx.actual_function.try_blocks,
-                                           stmt)
-        if tries:
-            err_var = tries[0].get_error_var(self.translator)
-            if err_var.sil_name in ctx.var_aliases:
-                err_var = ctx.var_aliases[err_var.sil_name]
-            return err_var.ref()
-        if ctx.actual_function.declared_exceptions or ctx.actual_function.inline:
-            return ctx.error_var.ref()
+        if ctx.error_var is None:
+            raise UnsupportedException(
+                stmt, 'exception that may be raised at module level')
+        return ctx.error_var.ref()
+
+    def _get_try_block(self, node: ast.AST, ctx: Context) -> PythonTryBlock:
+        for block in ctx.actual_function.try_blocks:
+            if block.node is node:
+                return block
+        return None
+
+    def translate_exit(self, exit: Exit, node: ast.AST,
+                       ctx: Context) -> List[Stmt]:
+        """
+        Returns the statements that take control from node, which is being
+        left by exit, to where it goes next: a handler, the entry of the
+        innermost finally block around node, the loop that is left or
+        continued, or the end of the function. When raising, the exception is
+        in the error variable.
+        """
+        position = self.to_position(node, ctx)
+        info = self.no_info(ctx)
+        handlers = []
+        target = None
+        for stmt, field in get_exit_frames(node):
+            if isinstance(stmt, (ast.While, ast.For)):
+                if exit is Exit.BREAK:
+                    target = stmt.post_label
+                elif exit is Exit.CONTINUE:
+                    target = stmt.end_label
+            elif field != 'finalbody':
+                block = self._get_try_block(stmt, ctx)
+                if exit is Exit.RAISE and field == 'body':
+                    handlers.extend(block.handlers)
+                if block.has_finally:
+                    target = ctx.get_label_name(block.entry_names[exit])
+            if target:
+                break
+        if target:
+            result = [self.viper.Goto(target, position, info)]
         else:
-            new_var = ctx.current_function.create_variable('error',
-                ctx.module.global_module.classes['Exception'], self.translator)
-            return new_var.ref()
+            result = self.translate_function_exit(exit, position, ctx)
+        for handler in reversed(handlers):
+            handler_pos = self.to_position(handler.node, ctx)
+            condition_pos = self.to_position(
+                handler.node, ctx,
+                error_string='isinstance(RaisedException(), {0})'.format(
+                    handler.exception.name))
+            condition = self.type_check(self.get_error_var(node, ctx),
+                                        handler.exception, condition_pos, ctx,
+                                        inhale_exhale=False)
+            goto = self.viper.Goto(ctx.get_label_name(handler.name),
+                                   handler_pos, info)
+            result = [self.viper.If(
+                condition, self.translate_block([goto], position, info),
+                self.translate_block(result, position, info), handler_pos,
+                info)]
+        return result
+
+    def translate_function_exit(self, exit: Exit,
+                                position: 'silver.ast.Position',
+                                ctx: Context) -> List[Stmt]:
+        """
+        Returns the statements that leave the current function by exit, where
+        NORMAL stands for control reaching the end of its body. The result
+        of a return is in the result variable already.
+        """
+        assert exit in (Exit.NORMAL, Exit.RETURN, Exit.RAISE)
+        info = self.no_info(ctx)
+        function = ctx.actual_function
+        result = []
+        if exit is Exit.RAISE:
+            if not (function.declared_exceptions or function.inline):
+                error_string = '"method raises no exceptions"'
+                error_pos = self.to_position(function.node, ctx, error_string)
+                result.append(self.viper.Exhale(
+                    self.viper.FalseLit(error_pos, info), error_pos, info))
+        else:
+            no_position = self.no_position(ctx)
+            null = self.viper.NullLit(no_position, info)
+            if exit is Exit.NORMAL and ctx.result_var:
+                result.append(self.viper.LocalVarAssign(
+                    ctx.result_var.ref(), null, no_position, info))
+            if ctx.error_var is not None:
+                result.append(self.viper.LocalVarAssign(
+                    ctx.error_var.ref(), null, no_position, info))
+        result.append(self.viper.Goto(ctx.get_label_name(END_LABEL), position,
+                                      info))
+        return result
 
     def var_type_check(self, name: str, type: PythonType,
                        position: 'silver.ast.Position',
@@ -955,13 +1272,7 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
             ctx.var_aliases = var_aliases
             ctx.label_aliases = lbl_aliases
             ctx.inlined_calls.append(added_method)
-            for block in added_method.try_blocks:
-                for handler in block.handlers:
-                    stmts += self.translate_handler(handler, ctx)
-                if block.else_block:
-                    stmts += self.translate_handler(block.else_block, ctx)
-                if block.finally_block:
-                    stmts += self.translate_finally(block, ctx)
+            stmts += self.translate_try_handlers(added_method, ctx)
             ctx.inlined_calls.remove(added_method)
         ctx.added_handlers = []
         ctx.var_aliases = old_var_valiases
@@ -993,23 +1304,8 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
             return False
 
     def get_target(self, node: ast.AST, ctx: Context) -> PythonModule:
-        container = ctx.actual_function if ctx.actual_function else ctx.module
-        containers = [ctx]
-        current_class = ctx.current_class
-        class_scopes = []
-        while current_class:
-            class_scopes.append(current_class)
-            current_class = current_class.superscope if isinstance(current_class.superscope, PythonClass) else None
-        # Innermost first, so that a nested class shadows an enclosing one.
-        containers[1:1] = class_scopes
-        if isinstance(container, (PythonMethod, PythonIOOperation)):
-            containers.append(container)
-            containers.extend(container.module.get_included_modules())
-        else:
-            # Assume module
-            containers.extend(container.get_included_modules(()))
-        result = do_get_target(node, containers, container)
-        return result
+        containers, container = lookup_scopes(ctx)
+        return do_get_target(node, containers, container)
 
     def get_fresh_int_lit(self, ctx: Context) -> Expr:
         """

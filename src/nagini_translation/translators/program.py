@@ -7,10 +7,12 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import ast
 from collections import OrderedDict
-from typing import List, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
+from nagini_translation.lib import phases
 from nagini_translation.lib.constants import (
     ARBITRARY_BOOL_FUNC,
+    OBJECT_TYPE,
     ASSERTING_FUNC,
     ASSUMING_FUNC,
     CHECK_DEFINED_FUNC,
@@ -62,13 +64,35 @@ from nagini_translation.lib.typedefs import (
     VarDecl,
 )
 from nagini_translation.lib.util import (
+    defers_annotations,
     InvalidProgramException,
     isNameConstant,
+    unmodeled_builtin_exception,
+    UnsupportedException,
     isStr
 )
 from nagini_translation.sif.lib.viper_ast_extended import ViperASTExtended
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
+
+
+class DefinitionScope:
+    """
+    Stands in for the current function while a default argument or a class
+    attribute value is translated: it is evaluated outside any method and
+    has to be a pure expression, so it gets no temporaries.
+    """
+
+    def __init__(self, node: ast.expr) -> None:
+        self.node = node
+
+    def __bool__(self) -> bool:
+        return False
+
+    def create_variable(self, *args, **kwargs) -> None:
+        raise UnsupportedException(
+            self.node, 'default argument or class attribute value that is not '
+                       'a pure expression')
 
 
 class ProgramTranslator(CommonTranslator):
@@ -118,13 +142,16 @@ class ProgramTranslator(CommonTranslator):
 
         return fields, functions, methods
 
-    def create_static_field_function(self, root: PythonVar,
-                                     classes: List[PythonClass],
-                                     ctx: Context) -> 'silver.ast.Function':
+    def create_static_field_functions(self, root: PythonVar,
+                                      classes: List[PythonClass],
+                                      ctx: Context) -> List['silver.ast.Function']:
         """
         Creates a function which represents a static field. The function takes
         a parameter which represents the class on which it is called, and has
-        postconditions defining its return value based on this parameter.
+        postconditions defining its return value based on this parameter: the
+        field's value, or, for a field that is assigned after its definition,
+        where its value is stored, a location of each definition (a function
+        without parameters, also created here).
 
         'root' must be the version of the field in the class that is highest in
         the inheritance hierarchy. 'classes' must be a list of classes that
@@ -135,41 +162,60 @@ class ProgramTranslator(CommonTranslator):
         position = self.to_position(root.node, ctx)
         info = self.no_info(ctx)
         posts = []
+        functions = []
         result = self.viper.Result(type, position, info)
         type_type = self.type_factory.type_type()
         type_decl = self.viper.LocalVarDecl('receiver', type_type, position,
                                             info)
         type_ref = self.viper.LocalVar('receiver', type_type, position, info)
-        if root.type.name not in PRIMITIVES:
+        if root.is_final and root.type.name not in PRIMITIVES:
             posts.append(self.type_check(result, root.type, position, ctx))
         # Iterate through all classes that 'inherit' or redefine this field
         for cls in classes:
             # Get their version (might be redefined or inherited).
             field = cls.get_static_field(root.name)
+            if field.cls is not cls:
+                # An instance of an inheriting class may have an attribute of
+                # its own of that name.
+                continue
+            if root.is_final and field.value is None:
+                # A declaration without a value.
+                continue
             ctx.current_class = field.cls
             ctx.module = field.cls.module
-            # Compute the field value
-            if cls.enum:
-                stmt, value = self.translate_expr(field.value, ctx, self.viper.Int)
-                value = self.viper.FuncApp(cls.name + '__box__', [value], position, info, self.viper.Ref)
-            else:
-                stmt, value = self.translate_expr(field.value, ctx)
-            if stmt:
-                raise InvalidProgramException('purity.violated', field.node)
             field_position = self.to_position(field.node, ctx)
+            if root.is_final:
+                # Compute the field value
+                ctx.current_function = DefinitionScope(field.value)
+                if cls.enum:
+                    stmt, value = self.translate_expr(field.value, ctx, self.viper.Int)
+                    value = self.viper.FuncApp(cls.name + '__box__', [value], position,
+                                               info, self.viper.Ref)
+                else:
+                    stmt, value = self.translate_expr(field.value, ctx)
+                ctx.current_function = None
+                if stmt:
+                    raise InvalidProgramException('purity.violated', field.node)
+            else:
+                name = field.cls.get_fresh_name(field.sil_name + '_location')
+                functions.append(self.viper.Function(name, [], type, [], [], None,
+                                                     field_position, info))
+                value = self.viper.FuncApp(name, [], field_position, info, type, [])
             # Create a postcondition of the form
             # receiver == cls ==> result == value
             has_value = self.viper.EqCmp(result, value, field_position, info)
             type_literal = self.type_factory.translate_type_literal(
-                field.cls, field_position, ctx)
+                field.cls, field_position, ctx, alias=type_ref)
             exact_type = self.viper.EqCmp(type_ref, type_literal, position,
                                           info)
             posts.append(self.viper.Implies(exact_type, has_value,
                                             field_position, info))
         ctx.module = current_module
+        ctx.current_class = None
         # Create a single function that represents all
-        return self.viper.Function(root.sil_name, [type_decl], type, [], posts,
-                                   None, position, info)
+        functions.append(self.viper.Function(root.sil_name, [type_decl], type, [], posts,
+                                             None, position, info))
+        return functions
 
     def create_global_var_function(self, var: PythonVar,
                                    ctx: Context) -> 'silver.ast.Function':
@@ -241,10 +287,8 @@ class ProgramTranslator(CommonTranslator):
             results.append(method.result.decl)
 
         error_var = PythonVar(ERROR_NAME, None,
-                              ctx.module.global_module.classes['Exception'])
+                              ctx.module.global_module.classes['BaseException'])
         error_var.process(ERROR_NAME, self.translator)
-        optional_error_var = error_var if method.declared_exceptions else None
-
         if method.declared_exceptions:
             results.append(error_var.decl)
 
@@ -263,13 +307,15 @@ class ProgramTranslator(CommonTranslator):
             pres = [not_null, new_type] + pres
 
         stmts, end_lbl = self.inline_method(method, args, method.result,
-                                            optional_error_var, ctx)
+                                            error_var, ctx)
 
         self._create_inherit_check_postamble(stmts, end_lbl, ctx)
 
         locals_after = set(method.locals.values())
         locals_diff = locals_after.symmetric_difference(locals_before)
         locals = [var.decl for var in locals_diff]
+        if not method.declared_exceptions:
+            locals.append(error_var.decl)
         result = self.create_method_node(
             ctx, mname, params, results, pres, posts, locals, stmts,
             self.no_position(ctx), self.no_info(ctx),
@@ -289,6 +335,14 @@ class ProgramTranslator(CommonTranslator):
         subtyping.
         """
         assert not method.pure
+        if (method.overrides.interface and method.overrides.type and
+                method.overrides.type.name not in PRIMITIVES):
+            # The contract of a built-in method is in the Viper library; the
+            # override cannot be checked against it.
+            raise InvalidProgramException(
+                method.node, 'invalid.override',
+                '{} overrides the built-in {}.{} and has to be @Pure.'.format(
+                    method.name, method.overrides.cls.name, method.name))
         old_function = ctx.current_function
         ctx.current_function = method.overrides
         pos = self.viper.to_position(method.node, ctx.position, py_node=method)
@@ -446,23 +500,26 @@ class ProgramTranslator(CommonTranslator):
         definition_deps = method.definition_deps
         if method.cls:
             definition_deps = method.cls.definition_deps
+        deferred = defers_annotations(method.module.node)
+
+        def evaluated(annotation: Optional[ast.expr]) -> bool:
+            # Whether the annotation is evaluated when the method is defined.
+            return bool(annotation) and not (
+                deferred or isStr(annotation) or isNameConstant(annotation))
+
         for arg in method.args.values():
-            if (arg.node and arg.node.annotation and
-                    not (isStr(arg.node.annotation) or isNameConstant(arg.node.annotation))):
-                type = self.get_target(arg.node.annotation, ctx)
-                if type and not type.python_class.interface and not type.contains_type_var():
-                    definition_deps.add((arg.node.annotation, type.python_class,
-                                         method.module))
+            if arg.node and evaluated(arg.node.annotation):
+                definition_deps.update(
+                    self.named_class_deps(arg.node.annotation, method.module, ctx))
             if arg.default and not arg.default_factory:
+                ctx.current_function = DefinitionScope(arg.default)
                 stmt, expr = self.translate_expr(arg.default, ctx)
+                ctx.current_function = None
                 if not stmt and expr:
                     arg.default_expr = expr
-        if (method.node and method.node.returns and
-                not (isStr(method.node.returns) or isNameConstant(method.node.returns))):
-            type = self.get_target(method.node.returns, ctx)
-            if type and not type.python_class.interface and not type.contains_type_var():
-                definition_deps.add((method.node.returns, type.python_class,
-                                     method.module))
+        if method.node and evaluated(method.node.returns):
+            definition_deps.update(
+                self.named_class_deps(method.node.returns, method.module, ctx))
 
 
     def _create_predefined_fields(self,
@@ -1290,6 +1347,25 @@ class ProgramTranslator(CommonTranslator):
                                 None, pos, info)
 
 
+    @staticmethod
+    def _inherits_object_eq(cls: PythonClass, module: PythonModule) -> bool:
+        """
+        Whether instances whose dynamic type is exactly ``cls`` compare with
+        object's ``__eq__`` (identity): a user-defined, non-generic class that
+        does not override ``__eq__``. Built-ins compare by value and have
+        their own encodings, as do enums and ADTs; interfaces have no
+        instances of their own.
+        """
+        if module is module.global_module:
+            # Modeled builtins compare by value — except the builtin exception
+            # classes the analyzer creates, which keep object's identity __eq__.
+            if not (cls.node is None and unmodeled_builtin_exception(cls.name)):
+                return False
+        if cls.interface or cls.enum or cls.is_adt or cls.type_vars:
+            return False
+        eq = cls.get_function('__eq__')
+        return eq is not None and eq.cls is not None and eq.cls.name == OBJECT_TYPE
+
     def translate_program(self, modules: List[PythonModule], sil_progs: Program,
                           ctx: Context, selected: Set[str] = None,
                           ignore_global: bool = False) -> Program:
@@ -1385,8 +1461,7 @@ class ProgramTranslator(CommonTranslator):
                 ctx.current_class = None
 
         for root, classes in static_fields.items():
-            functions.append(self.create_static_field_function(root, classes,
-                                                               ctx))
+            functions.extend(self.create_static_field_functions(root, classes, ctx))
 
         # Second iteration over all modules: Translate everything else.
         for module in modules:
@@ -1420,6 +1495,9 @@ class ProgramTranslator(CommonTranslator):
                 type_funcs.extend(funcs)
                 if axioms:
                     type_axioms.extend(axioms)
+                if self._inherits_object_eq(cls, module):
+                    type_axioms.append(
+                        self.type_factory.create_inherits_object_eq_fact(cls, ctx))
                 for func_name in cls.functions:
                     func = cls.functions[func_name]
                     if func.interface:
@@ -1504,6 +1582,7 @@ class ProgramTranslator(CommonTranslator):
                 # - if its precondition contains predicates or perms
                 functions.append(
                     self.create_global_var_function(var, ctx))
+        functions.extend(ctx.tuple_constructors.values())
 
         # IO operations are translated last because we need to know which functions are
         # used with Eval.
@@ -1550,11 +1629,7 @@ class ProgramTranslator(CommonTranslator):
 
         ctx.current_function = None
 
-        domains.append(self.type_factory.create_type_domain(type_funcs,
-                                                            type_axioms, ctx))
-
-        if ctx.are_function_constants_used:
-            domains.append(self.create_functions_domain(func_constants, ctx))
+        domains.append(self.create_functions_domain(func_constants, ctx))
         if ctx.are_threading_constants_used:
             domains.append(self.create_method_id_domain(threading_ids_constants, ctx))
             domains.append(self.create_thread_domain(ctx))
@@ -1562,6 +1637,9 @@ class ProgramTranslator(CommonTranslator):
                                                                               ctx)
         domains.extend(adts_domains)
         functions.extend(adts_functions)
+        # Last, as it has a function for each union width used so far.
+        domains.append(self.type_factory.create_type_domain(type_funcs,
+                                                            type_axioms, ctx))
 
         converted_sil_progs = self._convert_silver_elements(sil_progs, not ignore_global, ctx)
         s_domains, s_predicates, s_functions, s_methods = converted_sil_progs
@@ -1574,7 +1652,8 @@ class ProgramTranslator(CommonTranslator):
                                   methods, self.no_position(ctx),
                                   self.no_info(ctx))
 
-        chopped_prog = self.viper.chopper.chop(prog, self.viper.to_set(all_used_names))
+        with phases.phase('chop'):
+            chopped_prog = self.viper.chopper.chop(prog, self.viper.to_set(all_used_names))
 
         if chopped_prog.isEmpty():
             print('Nothing was selected to be verified.')

@@ -8,6 +8,18 @@
 // Bytearray only accepts values in the range [0, 255]
 field bytearray_acc : Seq[Int]
 
+// The values of bytes or a bytearray.
+function __byte_values(x: Ref): Seq[Int]
+    decreases _
+    requires issubtype(typeof(x), bytes()) || issubtype(typeof(x), bytearray())
+    requires issubtype(typeof(x), bytearray()) ==> acc(x.bytearray_acc, wildcard)
+{
+    issubtype(typeof(x), bytearray()) ? x.bytearray_acc : __seq_ref_to_seq_int(bytes___val__(x))
+}
+
+define __is_byte_list(values)
+    (forall i: Int :: {values.list_acc[i]} ((0 <= i < list___len__(values)) ==> int___byte_bounds__(int___unbox__(list___getitem__(values, __prim__int___box__(i))))))
+
 method bytearray___init__() returns (res: Ref)
     ensures acc(res.bytearray_acc)
     ensures res.bytearray_acc == Seq[Int]()
@@ -16,6 +28,7 @@ method bytearray___init__() returns (res: Ref)
 
 method bytearray___initFromInt__(length: Ref) returns (res: Ref)
     requires issubtype(typeof(length), int())
+    requires int___unbox__(length) >= 0
     ensures typeof(res) == bytearray()
     ensures acc(res.bytearray_acc)
     ensures |res.bytearray_acc| == int___unbox__(length)
@@ -31,10 +44,17 @@ method bytearray___initFromBytearray__(other: Ref) returns (res: Ref)
     ensures typeof(res) == bytearray()
     ensures Low(other) ==> Low(res)
 
+method bytearray___initFromBytes__(other: Ref) returns (res: Ref)
+    requires issubtype(typeof(other), bytes())
+    ensures acc(res.bytearray_acc)
+    ensures res.bytearray_acc == __byte_values(other)
+    ensures typeof(res) == bytearray()
+    ensures Low(other) ==> Low(res)
+
 method bytearray___initFromList__(values: Ref) returns (res: Ref)
     requires issubtype(typeof(values), list(int()))
     requires acc(values.list_acc, 1/1000)
-    requires forall i: Int :: {values.list_acc[i]} ((0 <= i < list___len__(values)) ==> int___byte_bounds__(int___unbox__(list___getitem__(values, __prim__int___box__(i)))))
+    requires __is_byte_list(values)
     ensures acc(values.list_acc, 1/1000)
     ensures acc(res.bytearray_acc)
     ensures typeof(res) == bytearray()
@@ -60,7 +80,8 @@ function bytearray___contains__(self: Ref, key: Ref): Bool
     decreases _
     requires issubtype(typeof(self), bytearray())
     requires acc(self.bytearray_acc, wildcard)
-    requires issubtype(typeof(key), int())
+    requires @error("Only an int can be looked up in a bytearray.")(issubtype(typeof(key), int()))
+    requires @error("Provided item may be out of bounds.")(int___byte_bounds__(int___unbox__(key)))
     ensures result == (int___unbox__(key) in self.bytearray_acc)
 
 function bytearray___bool__(self: Ref) : Bool
@@ -123,15 +144,45 @@ method bytearray_append(self: Ref, item: Ref) returns ()
     ensures acc(self.bytearray_acc)
     ensures self.bytearray_acc == old(self.bytearray_acc) ++ Seq(int___unbox__(item))
 
-// Actual type of other is Iterable[SupportsIndex]
+// Python takes any iterable of ints.
 method bytearray_extend(self: Ref, other: Ref) returns ()
     requires issubtype(typeof(self), bytearray())
-    requires issubtype(typeof(other), bytearray())
     requires acc(self.bytearray_acc)
-    requires acc(other.bytearray_acc, 1/100)
+    requires @error("Only bytes, a bytearray or a list of ints can extend a bytearray.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()) || issubtype(typeof(other), list(int())))
+    requires issubtype(typeof(other), bytearray()) && other != self ==> acc(other.bytearray_acc, 1/100)
+    requires issubtype(typeof(other), list(int())) ==> acc(other.list_acc, 1/100) && @error("Provided item may be out of bounds.")(__is_byte_list(other))
     ensures acc(self.bytearray_acc)
-    ensures acc(other.bytearray_acc, 1/100)
-    ensures self.bytearray_acc == old(self.bytearray_acc) ++ other.bytearray_acc
+    ensures issubtype(typeof(other), bytearray()) && other != self ==> acc(other.bytearray_acc, 1/100)
+    ensures issubtype(typeof(other), list(int())) ==> acc(other.list_acc, 1/100)
+    ensures self.bytearray_acc == old(self.bytearray_acc) ++
+        (issubtype(typeof(other), list(int())) ? old(__seq_ref_to_seq_int(other.list_acc)) : old(__byte_values(other)))
+
+method bytearray___iadd__(self: Ref, other: Ref) returns (res: Ref)
+    requires issubtype(typeof(self), bytearray())
+    requires acc(self.bytearray_acc)
+    requires @error("Only bytes or a bytearray can be added to a bytearray.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
+    requires issubtype(typeof(other), bytearray()) && other != self ==> acc(other.bytearray_acc, 1/100)
+    ensures res == self
+    ensures acc(self.bytearray_acc)
+    ensures issubtype(typeof(other), bytearray()) && other != self ==> acc(other.bytearray_acc, 1/100)
+    ensures self.bytearray_acc == old(self.bytearray_acc) ++ old(__byte_values(other))
+
+method bytearray___add__(self: Ref, other: Ref) returns (res: Ref)
+    requires issubtype(typeof(self), bytearray())
+    requires acc(self.bytearray_acc, 1/1000)
+    requires @error("Only bytes or a bytearray can be added to a bytearray.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
+    requires issubtype(typeof(other), bytearray()) ==> acc(other.bytearray_acc, 1/1000)
+    ensures acc(self.bytearray_acc, 1/1000)
+    ensures issubtype(typeof(other), bytearray()) ==> acc(other.bytearray_acc, 1/1000)
+    ensures acc(res.bytearray_acc)
+    ensures typeof(res) == bytearray()
+    ensures res.bytearray_acc == self.bytearray_acc ++ __byte_values(other)
+
+method bytearray_clear(self: Ref) returns ()
+    requires issubtype(typeof(self), bytearray())
+    requires acc(self.bytearray_acc)
+    ensures acc(self.bytearray_acc)
+    ensures self.bytearray_acc == Seq[Int]()
 
 method bytearray_reverse(self: Ref) returns ()
     requires issubtype(typeof(self), bytearray())
@@ -158,5 +209,6 @@ function bytearray___sil_seq__(self: Ref): Seq[Ref]
   requires acc(self.bytearray_acc, wildcard)
   ensures |result| == bytearray___len__(self)
   ensures (forall i: Int :: { result[i] } 0 <= i < bytearray___len__(self) ==> result[i] == __prim__int___box__(self.bytearray_acc[i]))
+  ensures __seq_ref_to_seq_int(result) == self.bytearray_acc
   ensures (forall i: Ref :: { (i in result) } (i in result) == (typeof(i) == int() && (int___unbox__(i) in self.bytearray_acc)))
   ensures (forall i: Ref :: { (i in result) } (i in result) ==> int___byte_bounds__(int___unbox__(i)))

@@ -1,0 +1,19 @@
+/*
+ * Copyright (c) 2026 ETH Zurich
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ */
+
+// The module random: a draw is any value its documentation allows, and every call draws
+// anew, so what is proven holds for every seed.
+
+method random_seed(a: Ref)
+
+method random_randrange(start: Ref, stop: Ref) returns (res: Ref)
+    requires issubtype(typeof(start), int())
+    requires stop == null || issubtype(typeof(stop), int())
+    requires @error("The range may be empty.")(stop == null ? int___unbox__(start) > 0 : int___unbox__(start) < int___unbox__(stop))
+    ensures issubtype(typeof(res), int())
+    ensures stop == null ? 0 <= int___unbox__(res) && int___unbox__(res) < int___unbox__(start)
+                         : int___unbox__(start) <= int___unbox__(res) && int___unbox__(res) < int___unbox__(stop)

@@ -6,11 +6,15 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 
 import ast
+import builtins
 
+from nagini_translation.lib.constants import NATIVE_CLASSES
 from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
+    Iterable,
     List,
     Optional,
     Tuple,
@@ -20,6 +24,90 @@ from typing import (
 
 T = TypeVar('T')
 V = TypeVar('V')
+
+
+TYPING_MODULES = ('typing', 'typing_extensions')
+
+# What an UnsupportedException says of any other use of TYPE_CHECKING.
+TYPE_CHECKING_USE = ('TYPE_CHECKING is only supported as the test of a '
+                     'module-level if without else that holds only imports')
+
+
+def is_type_checking(node: ast.expr, module: ast.Module) -> bool:
+    """
+    Whether the expression is typing.TYPE_CHECKING by the imports of the
+    module: a constant that is False when the program runs, and True for the
+    type checker.
+    """
+    def binds(stmt: ast.stmt, bound: str, name: str) -> bool:
+        return any(alias.name == name and (alias.asname or alias.name) == bound
+                   for alias in stmt.names)
+
+    if isinstance(node, ast.Name):
+        return any(isinstance(stmt, ast.ImportFrom) and
+                   stmt.module in TYPING_MODULES and
+                   binds(stmt, node.id, 'TYPE_CHECKING')
+                   for stmt in module.body)
+    if (isinstance(node, ast.Attribute) and node.attr == 'TYPE_CHECKING' and
+            isinstance(node.value, ast.Name)):
+        return any(isinstance(stmt, ast.Import) and
+                   any(binds(stmt, node.value.id, name) for name in TYPING_MODULES)
+                   for stmt in module.body)
+    return False
+
+
+def is_type_checking_block(stmt: ast.stmt, module: ast.Module) -> bool:
+    """
+    Whether the statement is an `if TYPE_CHECKING:` at module level, whose
+    body is never run and holds the imports only the annotations need.
+    """
+    return (isinstance(stmt, ast.If) and is_type_checking(stmt.test, module) and
+            any(stmt is other for other in module.body))
+
+
+def unsupported_under_type_checking(block: ast.If) -> Optional[ast.stmt]:
+    """
+    The first statement of an `if TYPE_CHECKING:` block that is not supported:
+    one of its body that is no import, or one of its else. Nothing that runs
+    may depend on the constant: the type checker takes the other value for it
+    and does not check what it skips.
+    """
+    refused = [stmt for stmt in block.body
+               if not isinstance(stmt, (ast.Import, ast.ImportFrom, ast.Pass))]
+    return next(iter(refused + block.orelse), None)
+
+
+def typed_statements(module: ast.Module) -> Iterable[ast.stmt]:
+    """
+    The statements at module level as a type checker reads them: with those
+    of each `if TYPE_CHECKING:` block.
+    """
+    for stmt in module.body:
+        yield stmt
+        if is_type_checking_block(stmt, module):
+            yield from stmt.body
+
+
+def defers_annotations(module: Optional[ast.Module]) -> bool:
+    """
+    Whether the module has `from __future__ import annotations`, with which
+    no annotation is evaluated.
+    """
+    return module is not None and any(
+        isinstance(stmt, ast.ImportFrom) and stmt.module == '__future__' and
+        any(alias.name == 'annotations' for alias in stmt.names)
+        for stmt in module.body)
+
+
+def unmodeled_builtin_exception(name: str) -> Optional[type]:
+    """
+    The builtin exception class of that name, unless builtins.json models it.
+    """
+    value = getattr(builtins, name, None)
+    if (isinstance(value, type) and issubclass(value, BaseException) and
+            value.__name__ not in NATIVE_CLASSES):
+        return value
+    return None
 
 
 def flatten(lists: List[List[T]]) -> List[T]:
@@ -58,6 +146,9 @@ class UnsupportedException(Exception):
             desc = type(ast_element).__name__
         self.desc = desc
         super().__init__(desc)
+
+
+UNKNOWN_ELEMENT_TYPE = 'collection whose element type is not known'
 
 
 class InvalidProgramException(Exception):
@@ -108,10 +199,27 @@ class AssignCollector(ast.NodeVisitor):
         self._track_assign(node.target)
 
 
+def get_callee(call: ast.Call) -> ast.expr:
+    """
+    The called expression; for a generic instantiation, e.g. PSeq[int](), the
+    subscripted one.
+    """
+    return call.func.value if isinstance(call.func, ast.Subscript) else call.func
+
+
+def member_access(node: ast.AST) -> Tuple[Optional[ast.expr], Optional[str]]:
+    """The receiver and the member of ``node``, if it accesses or calls a member."""
+    if isinstance(node, ast.Call):
+        node = node.func
+    if isinstance(node, ast.Attribute):
+        return node.value, node.attr
+    return None, None
+
+
 def get_func_name(stmt: ast.AST) -> Optional[str]:
     """
-    Checks if stmt is a function call and returns its name if it is, None
-    otherwise.
+    Checks if stmt is a function call and returns the name of its callee
+    (get_callee) if it is, None otherwise.
     """
     if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
         call = stmt.value
@@ -119,20 +227,80 @@ def get_func_name(stmt: ast.AST) -> Optional[str]:
         call = stmt
     else:
         return None
-    if isinstance(call.func, ast.Name):
-        return call.func.id
-    elif isinstance(call.func, ast.Attribute):
-        return call.func.attr
-    elif isinstance(call.func, ast.Call):
-        return get_func_name(call.func)
-    elif isinstance(call.func, ast.Subscript):
-        return None
+    func = get_callee(call)
+    if isinstance(func, ast.Name):
+        return func.id
+    elif isinstance(func, ast.Attribute):
+        return func.attr
+    elif isinstance(func, ast.Call):
+        return get_func_name(func)
     else:
         raise UnsupportedException(stmt)
 
 
+def pow_operation(call: ast.Call) -> ast.BinOp:
+    """
+    What the builtin pow(b, e) or pow(b, e, m) computes, b ** e or (b ** e) % m,
+    at the position of the call.
+    """
+    if call.keywords or len(call.args) not in (2, 3):
+        raise UnsupportedException(call, 'pow() with keyword arguments or with other than '
+                                         'two or three arguments')
+    operation = ast.copy_location(ast.BinOp(call.args[0], ast.Pow(), call.args[1]), call)
+    if len(call.args) == 3:
+        operation = ast.copy_location(ast.BinOp(operation, ast.Mod(), call.args[2]), call)
+    return operation
+
+
 def get_column(node: ast.AST) -> Optional[int]:
     return node.col_offset if hasattr(node, 'col_offset') else None
+
+
+def span(node: ast.AST) -> Optional[Tuple[int, int, int, int]]:
+    """
+    Where an expression starts and ends: its first line and column and its last
+    line and the column after it; None for one the parser did not make.
+    """
+    position = tuple(getattr(node, attr, None)
+                     for attr in ('lineno', 'col_offset', 'end_lineno', 'end_col_offset'))
+    return None if None in position else position
+
+
+def char_columns(source: str) -> Callable[[int, int], int]:
+    """
+    The function from a line of the given source and a column the parser
+    reports in it, a UTF-8 byte offset, to the character offset.
+    """
+    lines = {number: line.encode('utf-8')
+             for number, line in enumerate(source.split('\n'), 1)
+             if not line.isascii()}
+
+    def char_column(line: int, column: int) -> int:
+        if line not in lines:
+            return column
+        return len(lines[line][:column].decode('utf-8'))
+    return char_column
+
+
+def set_positions(tree: ast.AST, source: str, file: str) -> None:
+    """
+    Completes the positions of the nodes of the given AST of the given source
+    file: column offsets become character offsets, and a node with a position
+    records the file in a 'file' attribute. Also links every node to its parent
+    (``_parent``).
+    """
+    char_column = char_columns(source)
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            child._parent = node
+        if getattr(node, 'lineno', None) is not None:
+            node.file = file
+        for line_attr, col_attr in (('lineno', 'col_offset'),
+                                    ('end_lineno', 'end_col_offset')):
+            line = getattr(node, line_attr, None)
+            col = getattr(node, col_attr, None)
+            if line is not None and col is not None:
+                setattr(node, col_attr, char_column(line, col))
 
 
 def contains_stmt(container: Any, contained: ast.AST) -> bool:
@@ -156,21 +324,30 @@ def contains_stmt(container: Any, contained: ast.AST) -> bool:
         return False
 
 
-def get_surrounding_try_blocks(try_blocks: List['PythonTryBlock'],
-                               stmt: ast.AST) -> List['PythonTryBlock']:
+def get_exit_frames(node: ast.AST) -> List[Tuple[ast.AST, str]]:
     """
-    Finds the try blocks in try_blocks that protect the statement stmt.
+    Returns the try, with and loop statements of the function that node is in,
+    innermost first, each with the name of its field that holds node. These
+    are the statements that control passes when it leaves node other than by
+    going on to the next statement.
     """
-    def rank(b: 'PythonTryBlock', blocks: List['PythonTryBlock']) -> int:
-        result = 0
-        for b2 in blocks:
-            if contains_stmt(b2.protected_region, b.node):
-                result += 1
-        return -result
-    tb = try_blocks
-    blocks = [b for b in tb if contains_stmt(b.protected_region, stmt)]
-    inner_to_outer = sorted(blocks,key=lambda b: rank(b, blocks))
-    return inner_to_outer
+    frames = []
+    child = node
+    parent = node._parent
+    while not isinstance(parent, (ast.FunctionDef, ast.Lambda, ast.ClassDef,
+                                  ast.Module)):
+        if isinstance(parent, (ast.Try, ast.With, ast.While, ast.For)):
+            if isinstance(parent, ast.Try):
+                fields = ['body', 'handlers', 'orelse', 'finalbody']
+            else:
+                # The else block of a loop is not part of the loop.
+                fields = ['body']
+            for field in fields:
+                if child in getattr(parent, field):
+                    frames.append((parent, field))
+        child = parent
+        parent = parent._parent
+    return frames
 
 
 def is_invariant(stmt: ast.AST) -> bool:
@@ -282,6 +459,78 @@ def get_parent_of_type(node: ast.AST, typ: type) -> ast.AST:
             return parent
         parent = parent._parent
     return None
+
+
+FUNCTION_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+COMPREHENSION_SCOPES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _scope_names(scope: ast.AST) -> Tuple[FrozenSet[str], FrozenSet[str]]:
+    """
+    The names a function, lambda or comprehension binds (its parameters or
+    targets and every name its body assigns, deletes, imports or defines,
+    outside of nested scopes) except those it declares global or nonlocal, and
+    those it declares global.
+    """
+    if not hasattr(scope, '_scope_names'):
+        names, declared, global_names = set(), set(), set()
+        if isinstance(scope, FUNCTION_SCOPES):
+            args = scope.args
+            names.update(arg.arg for arg in args.posonlyargs + args.args + args.kwonlyargs +
+                         [args.vararg, args.kwarg] if arg)
+            todo = [scope.body] if isinstance(scope, ast.Lambda) else list(scope.body)
+        else:
+            todo = [generator.target for generator in scope.generators]
+        while todo:
+            node = todo.pop()
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                names.add(node.id)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                names.update(alias.asname or alias.name.split('.')[0] for alias in node.names
+                             if alias.name != '*')
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                declared.update(node.names)
+                if isinstance(node, ast.Global):
+                    global_names.update(node.names)
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                names.add(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                names.add(node.rest)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif not isinstance(node, FUNCTION_SCOPES + COMPREHENSION_SCOPES):
+                todo.extend(ast.iter_child_nodes(node))
+        scope._scope_names = frozenset(names - declared), frozenset(global_names)
+    return scope._scope_names
+
+
+def binds_locally(name: ast.Name) -> bool:
+    """
+    Whether ``name`` refers to a variable of a function, lambda or
+    comprehension it is in, by Python's scoping: one that binds it there.
+    """
+    path = [name]
+    node = getattr(name, '_parent', None)
+    while node is not None and not isinstance(node, ast.Module):
+        child = path[-1]
+        if isinstance(node, ast.Lambda):
+            inside = child is node.body
+        elif isinstance(node, FUNCTION_SCOPES):
+            inside = any(child is stmt for stmt in node.body)
+        elif isinstance(node, COMPREHENSION_SCOPES):
+            # Its first iterable is evaluated in the scope around it.
+            inside = not (child is node.generators[0] and path[-2] is child.iter)
+        else:
+            inside = False
+        if inside:
+            bound, global_names = _scope_names(node)
+            if name.id in bound:
+                return True
+            if name.id in global_names:
+                return False
+        path.append(node)
+        node = getattr(node, '_parent', None)
+    return False
 
 
 def join_expressions(operator: Callable[[T, T], T],

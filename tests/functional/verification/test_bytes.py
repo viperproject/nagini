@@ -24,3 +24,26 @@ def m() -> None:
     assert d2[3] == 119
     #:: ExpectedOutput(assert.failed:assertion.false)
     assert False
+
+
+def contains() -> None:
+    b = b"ab"
+    assert 97 in b
+    assert 99 not in b
+    assert True in b"\x01"
+    assert 2 in bytes([1, 2])
+    assert 5 in b + bytearray([5])
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert 98 not in b
+
+
+def contains_bounds() -> None:
+    #:: ExpectedOutput(application.precondition:assertion.false)
+    found = 256 in b"a"
+
+
+def add_bytearray() -> None:
+    b = b"a" + bytearray([98])
+    assert len(b) == 2 and b[1] == 98
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert b[0] == 98
