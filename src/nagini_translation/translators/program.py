@@ -178,6 +178,9 @@ class ProgramTranslator(CommonTranslator):
                 # An instance of an inheriting class may have an attribute of
                 # its own of that name.
                 continue
+            if root.is_final and field.value is None:
+                # A declaration without a value.
+                continue
             ctx.current_class = field.cls
             ctx.module = field.cls.module
             field_position = self.to_position(field.node, ctx)

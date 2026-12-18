@@ -1730,6 +1730,9 @@ class StatementTranslator(CommonTranslator):
     def translate_stmt_AnnAssign(self, node: ast.AnnAssign, ctx: Context) -> List[Stmt]:
         if node in ctx.module.type_definitions:
             return self._translate_type_definition(node, ctx)
+        if node.value is None:
+            # A declaration binds nothing.
+            return []
         rhs_type = self.get_type(node.value, ctx)
         rhs_stmt, rhs = self.translate_expr(node.value, ctx)
         assign_stmts = []

@@ -710,6 +710,8 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
                 assert self.types_match(field.type.try_box(), type.try_box())
         elif name in self.static_fields:
             field = self.static_fields[name]
+        elif self.get_static_field(name) and self.get_static_field(name).class_var:
+            field = self.get_static_field(name)
         else:
             field = self.node_factory.create_python_field(name, node,
                                                           type, self)
@@ -1892,6 +1894,8 @@ class PythonGlobalVar(PythonVarBase):
         self.module = module
         self.cls = cls
         self.overrides = None
+        # Of a static field: whether it is a ClassVar, which no instance shadows.
+        self.class_var = False
 
     @property
     def is_final(self) -> bool:
@@ -1903,13 +1907,15 @@ class PythonGlobalVar(PythonVarBase):
 
     def process(self, sil_name: str, translator: 'Translator') -> None:
         super().process(sil_name, translator)
-        if self.cls is not None and self.cls.superclass is not None:
-            try:
-                self.overrides = self.cls.superclass.get_contents(False)[self.name]
+        if self.cls is not None:
+            # The member of that name nearest among the superclasses.
+            cls = self.cls.superclass
+            while cls is not None and self.name not in cls.get_contents(False):
+                cls = cls.superclass
+            if cls is not None:
+                self.overrides = cls.get_contents(False)[self.name]
                 if not isinstance(self.overrides, PythonGlobalVar):
                     raise InvalidProgramException(self.node, 'invalid.override')
-            except KeyError:
-                pass
 
 
 class PythonIOExistentialVar(PythonVarBase):

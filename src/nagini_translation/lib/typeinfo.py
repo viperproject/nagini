@@ -866,6 +866,13 @@ class TypeInfo:
         info = self.class_infos.get(cls_name)
         return None if info is None else list(info.type_vars)
 
+    def is_class_var(self, cls_name: Tuple[str, ...], name: str) -> bool:
+        """Whether the class of the given qualified name declares ``name`` a ClassVar."""
+        info = self.class_infos.get(cls_name)
+        symbol = info.names.get(name) if info else None
+        return bool(symbol and isinstance(symbol.node, mypy.nodes.Var) and
+                    symbol.node.is_classvar)
+
     def get_expr_type(self, module: str, span: Tuple[int, int, int, int]):
         """
         Looks up the recorded type (TypeVisitor.record_expr_type) of the

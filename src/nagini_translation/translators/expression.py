@@ -1100,8 +1100,7 @@ class ExpressionTranslator(CommonTranslator):
         if not field:
             if (isinstance(recv, PythonType) and
                     recv.python_class.get_static_field(node.attr)):
-                var = recv.python_class.static_fields[node.attr]
-                return var
+                return recv.python_class.get_static_field(node.attr)
             raise InvalidProgramException(node, 'field.nonexistent')
         if isinstance(field, PythonField):
             field = field.actual_field

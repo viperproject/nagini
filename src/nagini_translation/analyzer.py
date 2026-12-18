@@ -1675,6 +1675,13 @@ class Analyzer(ast.NodeVisitor):
                     return
                 
                 assign = node._parent
+                if (isinstance(assign, ast.AnnAssign) and assign.simple == 1 and
+                        assign.value is None and
+                        self.types.is_class_var(tuple(self.current_class.full_name),
+                                                node.id)):
+                    # A static field with no value of its own.
+                    self.create_static_field(node, self.typeof(node), None)
+                    return
                 annotated = (isinstance(assign, ast.AnnAssign) and assign.simple == 1
                              and assign.value is not None)
                 if not annotated and (not isinstance(assign, ast.Assign)
@@ -1740,6 +1747,7 @@ class Analyzer(ast.NodeVisitor):
                                                     self.module,
                                                     self.current_class)
         var.value = val
+        var.class_var = self.types.is_class_var(tuple(self.current_class.full_name), node.id)
         self.current_class.static_fields[node.id] = var
         if node.id in self.current_class.fields:
             # It's possible that we encountered a read of this field
@@ -1747,7 +1755,8 @@ class Analyzer(ast.NodeVisitor):
             # (non-static) field, and created the field. We remove it
             # again now that we now it's actually static.
             del self.current_class.fields[node.id]
-        self.track_access(node, var)
+        if val is not None:
+            self.track_access(node, var)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         """
