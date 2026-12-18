@@ -1581,7 +1581,9 @@ class Analyzer(ast.NodeVisitor):
                         self.track_access(node, var)
                 self.deferred_tasks.append(todo)
                 return
-            elif self.current_class.dataclass:
+            elif (self.current_class.dataclass and
+                    not self.types.is_class_var(tuple(self.current_class.full_name),
+                                                node.id)):
                 # Node is a field of a dataclass
                 if isinstance(node.ctx, ast.Load):
                     return
@@ -1755,8 +1757,7 @@ class Analyzer(ast.NodeVisitor):
             # (non-static) field, and created the field. We remove it
             # again now that we now it's actually static.
             del self.current_class.fields[node.id]
-        if val is not None:
-            self.track_access(node, var)
+        self.track_access(node, var)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         """
