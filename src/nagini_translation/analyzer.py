@@ -802,28 +802,26 @@ class Analyzer(ast.NodeVisitor):
         cls.is_ghost = self.defines_ghost(node)
         old_class = self.current_class
         self.current_class = cls
-        actual_bases = []
-        current_index = 0
-        for base in node.bases:
-            if isinstance(base, ast.Subscript) and base.value.id == 'Generic':
-                if isinstance(base.slice, ast.Name):
-                    arg_names = [base.slice.id]
-                else:
-                    arg_names = [elmt.id for elmt in base.slice.elts]
-                for arg_name in arg_names:
-                    assert arg_name in self.module.type_vars
-                    var_info = self.module.type_vars[arg_name]
-                    bound = self._type_var_bound(arg_name, var_info[0], base)
-                    var = TypeVar(arg_name, bound, self.module,
-                                  target_type=cls, index=current_index)
-                    cls.type_vars[arg_name] = var
-                    current_index += 1
-            else:
-                # Drop stuff like Sized that is only needed for mypy and does
-                # not correspond to an actual superclass.
-                if not (isinstance(base, ast.Name) and
-                        base.id in MYPY_SUPERCLASSES):
-                    actual_bases.append(base)
+        type_var_names = self.types.class_type_vars(tuple(cls.full_name))
+        if type_var_names is None:
+            raise UnsupportedException(node, 'class that mypy did not analyze')
+        for index, var_name in enumerate(type_var_names):
+            if var_name not in self.module.type_vars:
+                raise UnsupportedException(
+                    node, 'type variable {} that this module does not declare'.format(var_name))
+            bound = self._type_var_bound(var_name, self.module.type_vars[var_name][0], node)
+            cls.type_vars[var_name] = TypeVar(var_name, bound, self.module,
+                                              target_type=cls, index=index)
+        # Generic[...] only declares the type variables, and stuff like Sized
+        # is only needed for mypy: neither is an actual superclass.
+        def declares_only(base: ast.expr) -> bool:
+            if isinstance(base, ast.Subscript):
+                generic = base.value
+                return (isinstance(generic, ast.Name) and generic.id == 'Generic' or
+                        isinstance(generic, ast.Attribute) and generic.attr == 'Generic')
+            return isinstance(base, ast.Name) and base.id in MYPY_SUPERCLASSES
+
+        actual_bases = [base for base in node.bases if not declares_only(base)]
 
         bound = GenericType(cls, list(cls.type_vars.values())) if cls.type_vars else cls
         cls.self_type = TypeVar('Self', bound, self.module, target_type=cls)

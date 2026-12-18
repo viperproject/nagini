@@ -224,6 +224,8 @@ class TypeVisitor(TraverserVisitor):
         self.ignored_lines = ignored_lines
         self.type_aliases = {}
         self.type_vars = {}
+        # mypy's TypeInfo of each class it analysed, by the class's qualified name.
+        self.class_infos = {}
         self.real_path = real_path
 
     def col(self, node) -> Optional[int]:
@@ -356,6 +358,8 @@ class TypeVisitor(TraverserVisitor):
         self.prefix = oldprefix
 
     def visit_class_def(self, node: mypy.nodes.ClassDef):
+        if node.info is not mypy.nodes.CLASSDEF_NO_INFO:
+            self.class_infos[tuple(self.prefix + [node.name])] = node.info
         oldprefix = self.prefix
         self.prefix = self.prefix + [node.name]
         super().visit_class_def(node)
@@ -612,6 +616,7 @@ class TypeInfo:
         self.sources = {}
         self.type_aliases = {}
         self.type_vars = {}
+        self.class_infos = {}
         self.ghost_names = {}
         self.module_name = None
         self.imports = None  # name -> path of the modules the checked file imports
@@ -809,6 +814,7 @@ class TypeInfo:
                 self.name_bindings[(path,) + span] = binding
             self.type_aliases.update(visitor.type_aliases)
             self.type_vars.update(visitor.type_vars)
+            self.class_infos.update(visitor.class_infos)
             self.ghost_names.update(visitor.ghost_names)
 
     def get_type_prefix(self, name: str) -> str:
@@ -850,6 +856,15 @@ class TypeInfo:
         (util.span) in the given file to (BindingVisitor), if it recorded one.
         """
         return self.name_bindings.get((file,) + span)
+
+    def class_type_vars(self, cls_name: Tuple[str, ...]) -> Optional[List[str]]:
+        """
+        The names of the type variables of the class of the given qualified name,
+        in order, as PEP 484 has them: those of its Generic base, or else those its
+        bases name; None for a class mypy did not analyse.
+        """
+        info = self.class_infos.get(cls_name)
+        return None if info is None else list(info.type_vars)
 
     def get_expr_type(self, module: str, span: Tuple[int, int, int, int]):
         """
