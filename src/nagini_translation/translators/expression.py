@@ -95,8 +95,6 @@ class ExpressionTranslator(CommonTranslator):
             ast.Add: self.viper.Add,
             ast.Sub: self.viper.Sub,
             ast.Mult: self.viper.Mul,
-            ast.FloorDiv: self.viper.Div,
-            ast.Mod: self.viper.Mod,
             ast.Is: self.viper.EqCmp,
             ast.Eq: self.viper.EqCmp,
             ast.NotEq: self.viper.NeCmp,
