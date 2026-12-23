@@ -425,7 +425,9 @@ function int___floordiv__(self: Int, other: Int): Int
     decreases _
     requires @error("Divisor may be zero.")(other != 0)
 {
-    self \ other
+    // Python floors. Viper's \ and % may be Euclidean or truncating (silver#297); either way,
+    // a remainder whose sign differs from other's is off by one divisor.
+    ((other < 0 && self % other > 0) || (other > 0 && self % other < 0)) ? self \ other - 1 : self \ other
 }
 
 function int___truediv__(self: Int, other: Int): Ref
@@ -438,7 +440,8 @@ function int___mod__(self: Int, other: Int): Int
     decreases _
     requires other != 0
 {
-    self % other
+    // See int___floordiv__: Python's result has the sign of other.
+    ((other < 0 && self % other > 0) || (other > 0 && self % other < 0)) ? self % other + other : self % other
 }
 
 function int___pos__(self: Ref): Ref
