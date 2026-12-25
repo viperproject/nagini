@@ -80,8 +80,8 @@ function bytearray___contains__(self: Ref, key: Ref): Bool
     decreases _
     requires issubtype(typeof(self), bytearray())
     requires acc(self.bytearray_acc, wildcard)
-    requires @error("Only an int can be looked up in a bytearray.")(issubtype(typeof(key), int()))
-    requires @error("Provided item may be out of bounds.")(int___byte_bounds__(int___unbox__(key)))
+    requires @explanation("Only an int can be looked up in a bytearray.")(issubtype(typeof(key), int()))
+    requires @explanation("Provided item may be out of bounds.")(int___byte_bounds__(int___unbox__(key)))
     ensures result == (int___unbox__(key) in self.bytearray_acc)
 
 function bytearray___bool__(self: Ref) : Bool
@@ -91,14 +91,14 @@ function bytearray___bool__(self: Ref) : Bool
     ensures self == null ==> !result
     ensures self != null ==> result == (|self.bytearray_acc| != 0)
 
-// Currently only supports comparing to another bytearray
+// Equal to bytes or a bytearray with the same contents, to nothing else.
 function bytearray___eq__(self: Ref, other: Ref): Bool
     decreases _
     requires issubtype(typeof(self), bytearray())
     requires acc(self.bytearray_acc, wildcard)
-    requires issubtype(typeof(other), bytearray())
-    requires acc(other.bytearray_acc, wildcard)
-    ensures result <==> self.bytearray_acc == other.bytearray_acc
+    requires issubtype(typeof(other), bytearray()) ==> acc(other.bytearray_acc, wildcard)
+    ensures result <==> (issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
+                        && self.bytearray_acc == __byte_values(other)
 
 // function bytearray___hex__(self: Ref): Str
 //     decreases _
@@ -148,9 +148,9 @@ method bytearray_append(self: Ref, item: Ref) returns ()
 method bytearray_extend(self: Ref, other: Ref) returns ()
     requires issubtype(typeof(self), bytearray())
     requires acc(self.bytearray_acc)
-    requires @error("Only bytes, a bytearray or a list of ints can extend a bytearray.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()) || issubtype(typeof(other), list(int())))
+    requires @explanation("Only bytes, a bytearray or a list of ints can extend a bytearray.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()) || issubtype(typeof(other), list(int())))
     requires issubtype(typeof(other), bytearray()) && other != self ==> acc(other.bytearray_acc, 1/100)
-    requires issubtype(typeof(other), list(int())) ==> acc(other.list_acc, 1/100) && @error("Provided item may be out of bounds.")(__is_byte_list(other))
+    requires issubtype(typeof(other), list(int())) ==> acc(other.list_acc, 1/100) && @explanation("Provided item may be out of bounds.")(__is_byte_list(other))
     ensures acc(self.bytearray_acc)
     ensures issubtype(typeof(other), bytearray()) && other != self ==> acc(other.bytearray_acc, 1/100)
     ensures issubtype(typeof(other), list(int())) ==> acc(other.list_acc, 1/100)
@@ -160,7 +160,7 @@ method bytearray_extend(self: Ref, other: Ref) returns ()
 method bytearray___iadd__(self: Ref, other: Ref) returns (res: Ref)
     requires issubtype(typeof(self), bytearray())
     requires acc(self.bytearray_acc)
-    requires @error("Only bytes or a bytearray can be added to a bytearray.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
+    requires @explanation("Only bytes or a bytearray can be added to a bytearray.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
     requires issubtype(typeof(other), bytearray()) && other != self ==> acc(other.bytearray_acc, 1/100)
     ensures res == self
     ensures acc(self.bytearray_acc)
@@ -170,7 +170,7 @@ method bytearray___iadd__(self: Ref, other: Ref) returns (res: Ref)
 method bytearray___add__(self: Ref, other: Ref) returns (res: Ref)
     requires issubtype(typeof(self), bytearray())
     requires acc(self.bytearray_acc, 1/1000)
-    requires @error("Only bytes or a bytearray can be added to a bytearray.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
+    requires @explanation("Only bytes or a bytearray can be added to a bytearray.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
     requires issubtype(typeof(other), bytearray()) ==> acc(other.bytearray_acc, 1/1000)
     ensures acc(self.bytearray_acc, 1/1000)
     ensures issubtype(typeof(other), bytearray()) ==> acc(other.bytearray_acc, 1/1000)

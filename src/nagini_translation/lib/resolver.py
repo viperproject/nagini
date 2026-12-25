@@ -767,11 +767,14 @@ def member_type(member: Union[PythonMethod, PythonField], receiver: Optional[Pyt
     The type of ``member``, a field or the result of a method, on a receiver of
     type ``receiver`` (None for none): its declared type with the values the
     receiver's type gives the type variables of its class (Self included),
-    and for those of a method's own their bounds.
+    and for those of a method's own their bounds; on a union, the union over
+    its cases.
     """
-    type_args = receiver.get_bound_type_vars() if receiver is not None else {}
     if member.type is None or not member.type.contains_type_var():
         return member.type
+    if receiver is not None and receiver.splits():
+        return _per_case([receiver], lambda case: member_type(member, case, node))
+    type_args = receiver.get_bound_type_vars() if receiver is not None else {}
     if (member.cls and member.cls.interface and
             any(var not in type_args for var in member.cls.type_vars.values())):
         # Nothing but a receiver's type arguments binds a built-in class's

@@ -2,7 +2,7 @@
 # http://creativecommons.org/publicdomain/zero/1.0/
 
 from nagini_contracts.contracts import *
-from typing import cast, List
+from typing import cast, List, TypeVar
 
 
 class C:
@@ -42,3 +42,19 @@ def m_4(l: List[object]) -> None:
     Requires(isinstance(l[0], C))
     #:: ExpectedOutput(application.precondition:assertion.false)
     c = cast(D, l[0])
+
+
+T = TypeVar('T')
+
+
+def type_var(l: List[T], o: object) -> T:
+    Requires(Acc(list_pred(l)))
+    Requires(len(l) > 0 and o is l[0])
+    return cast(T, o)
+
+
+def type_var_2(l: List[T], o: object) -> T:
+    Requires(Acc(list_pred(l)))
+    Requires(len(l) > 0)
+    #:: ExpectedOutput(application.precondition:assertion.false)
+    return cast(T, o)

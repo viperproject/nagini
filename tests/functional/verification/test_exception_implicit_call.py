@@ -215,6 +215,26 @@ def undeclared_setitem() -> None:
     c[0] = 1
 
 
+class ValuedSetitem:
+    def __init__(self) -> None:
+        pass
+
+    def __getitem__(self, i: int) -> int:
+        return 0
+
+    def __setitem__(self, i: int, v: int) -> int:
+        Ensures(Result() == v)
+        Exsures(ValueError, i < 0)
+        if i < 0:
+            raise ValueError()
+        return v
+
+
+def returning_setitem() -> None:
+    c = ValuedSetitem()
+    c[1] = 5
+
+
 class RaisingEnter:
     def __init__(self) -> None:
         pass

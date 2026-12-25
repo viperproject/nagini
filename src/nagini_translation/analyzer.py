@@ -1018,8 +1018,8 @@ class Analyzer(ast.NodeVisitor):
         if name in BUILTIN_PREDICATES:
             raise InvalidProgramException(
                 node, 'builtin.predicate.shadowed',
-                f'"{name}" is a built-in Nagini predicate name and cannot be '
-                'redefined.')
+                explanation=f'"{name}" is a built-in Nagini predicate name and '
+                            'cannot be redefined.')
         assert isinstance(name, str)
         if self.is_io_operation(node):
             self.io_operation_analyzer.analyze_io_operation(node)
@@ -1423,9 +1423,9 @@ class Analyzer(ast.NodeVisitor):
                 if exception is None:
                     raise InvalidProgramException(
                         node, 'invalid.program',
-                        message='Exsures names an exception type Nagini '
-                                'cannot resolve: {}.'.format(
-                                    ast.unparse(node.args[0])))
+                        explanation='Exsures names an exception type Nagini '
+                                    'cannot resolve: {}.'.format(
+                                        ast.unparse(node.args[0])))
                 if exception not in self.current_function.declared_exceptions:
                     self.current_function.declared_exceptions[exception] = []
                 self.current_function.declared_exceptions[exception].append(

@@ -97,3 +97,33 @@ class B(Generic[V], A[V]):
         Requires(Acc(self.v))
         Ensures(Acc(self.v))
         return t,self.v
+
+class Box(Generic[T]):
+    def __init__(self, v: T) -> None:
+        Ensures(Acc(self.v) and self.v == v)  # type: ignore
+        self.v = v
+
+
+@Predicate
+def box_inv(b: Box[T]) -> bool:
+    return Acc(b.v)
+
+
+@Pure
+def box_value(b: Box[T]) -> T:
+    Requires(box_inv(b))
+    return Unfolding(box_inv(b), b.v)
+
+
+@Pure
+def no_values(t: T) -> PSeq[T]:
+    return PSeq[T]()
+
+
+def box_client() -> None:
+    b = Box(3)
+    Fold(box_inv(b))
+    assert box_value(b) == 3
+    Assert(len(no_values(b)) == 0)
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert box_value(b) == 4

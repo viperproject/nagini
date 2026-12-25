@@ -114,3 +114,27 @@ def size2(n: Node) -> int:
         return 1
     #:: ExpectedOutput(termination.failed:tuple.false)
     return 1 + size2(n)
+
+
+class MethodNode:
+    def __init__(self) -> None:
+        self.next: Optional[MethodNode] = None
+
+    @Predicate
+    def tree(self) -> bool:
+        return Acc(self.next) and Implies(self.next is not None, self.next.tree())
+
+    @Pure
+    def size1(self) -> int:
+        Requires(self.tree())
+        Decreases(self.tree())
+        return Unfolding(self.tree(), 1 if self.next is None else 1 + self.next.size1())
+
+    @Pure
+    def size2(self) -> int:
+        Requires(self.tree())
+        Decreases(self.tree())
+        if Unfolding(self.tree(), self.next) is None:
+            return 1
+        #:: ExpectedOutput(termination.failed:tuple.false)
+        return 1 + self.size2()

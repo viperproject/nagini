@@ -1453,7 +1453,8 @@ class PythonMethod(PythonNode, PythonScope, ContainerInterface, PythonStatementC
         used by get_target). If 'only_top' is true, returns only top level
         elements that can be accessed without a receiver.
         """
-        dicts = [self.args,  self.special_args, self.locals, self.special_vars]
+        dicts = [self.args,  self.special_args, self.locals, self.special_vars,
+                 self.type_vars]
         return CombinedDict([], dicts)
 
 

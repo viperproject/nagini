@@ -40,6 +40,7 @@ from nagini_translation.lib import config, phases
 from nagini_translation.lib.errors import error_manager
 
 from nagini_translation.lib.jvmaccess import JVM
+from nagini_translation.lib.program_nodes import PythonClass
 from nagini_translation.lib.typeinfo import TypeException
 from nagini_translation.lib.util import (
     ConsistencyException,
@@ -311,6 +312,8 @@ def _members(module):
     yield from module.functions.values()
     yield from module.predicates.values()
     for cls in module.classes.values():
+        if not isinstance(cls, PythonClass):    # a type alias's generic type
+            continue
         for group in (cls.methods, cls.functions, cls.static_methods, cls.predicates):
             yield from group.values()
 
@@ -1647,13 +1650,14 @@ def add_service_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentP
                              'incl. debug payloads) into this directory; '
                              'server-side only, invisible to MCP clients')
     parser.add_argument('--plain-diagnostics', action='store_true',
-                        help='report plain diagnostics: no phase timings and '
-                             'no SMT debug payloads in responses (recorded '
+                        help='report plain diagnostics: MCP responses without '
+                             'phase timings, member statuses, counterexamples, '
+                             'SMT debug payloads or reason positions (recorded '
                              'attempts keep everything), and error messages '
-                             'with bare codes and generic text: no raise-site '
-                             'explanations, no prose for invalid-program codes, '
-                             'no member names in termination errors and no '
-                             'messages of the library\'s preconditions')
+                             'without the explanations upstream Nagini does not '
+                             'give for invalid-program errors and library '
+                             'preconditions, member names in termination errors '
+                             'and the permission a library method requires')
     return parser
 
 

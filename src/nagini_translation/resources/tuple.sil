@@ -181,7 +181,8 @@ function tuple___getitem_slice__(self: Ref, key: Ref): Ref
 
 function tuple___contains__(self: Ref, item: Ref): Bool
     decreases _
-    ensures result == item in tuple___val__(self)
+    ensures result == __seq_ref_contains(tuple___val__(self), item)
+    ensures item in tuple___val__(self) ==> result
 
 function tuple___eq__(self: Ref, other: Ref): Bool
     decreases _

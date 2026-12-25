@@ -250,7 +250,7 @@ def translation_errors(e: Exception, main_file: str) -> List[TranslationError]:
         return errors
     if isinstance(e, InvalidProgramException):
         code = 'invalid.program'
-        message = 'Invalid program: ' + invalid_program_message(e.code, e.message)
+        message = 'Invalid program: ' + invalid_program_message(e)
     else:
         code = 'unsupported'
         message = 'Not supported: ' + e.desc

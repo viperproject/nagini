@@ -153,13 +153,17 @@ UNKNOWN_ELEMENT_TYPE = 'collection whose element type is not known'
 
 class InvalidProgramException(Exception):
     """
-    Signals that the input program is invalid and cannot be translated
+    Signals that the input program is invalid and cannot be translated.
+    ``message`` is a message upstream Nagini has; ``explanation`` one it does
+    not, which plain diagnostics leave out.
     """
 
-    def __init__(self, node: ast.AST, code: str, message: str = None):
+    def __init__(self, node: ast.AST, code: str, message: str = None,
+                 explanation: str = None):
         self.node = node
         self.code = code
         self.message = message
+        self.explanation = explanation
 
 
 class ConsistencyException(Exception):

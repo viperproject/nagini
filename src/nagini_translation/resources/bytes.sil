@@ -68,18 +68,22 @@ function bytes___bool__(self: Ref) : Bool
     ensures self == null ==> !result
 	ensures self != null ==> result == (bytes___len__(self) != 0)
 
+// With a bytearray, the result of Python's reflected bytearray.__eq__: the contents are equal.
 function bytes___eq__(self: Ref, other: Ref): Bool
     decreases _
     requires issubtype(typeof(self), bytes())
-    ensures (bytes___val__(self) == bytes___val__(other)) == result
-    ensures result ==> (issubtype(typeof(other), bytes()) && bytes___len__(self) == bytes___len__(other))
-    ensures result == object___eq__(self, other)
+    requires issubtype(typeof(other), bytearray()) ==> acc(other.bytearray_acc, wildcard)
+    ensures issubtype(typeof(other), bytes()) ==> (bytes___val__(self) == bytes___val__(other)) == result
+    ensures issubtype(typeof(other), bytearray()) ==> (__byte_values(self) == __byte_values(other)) == result
+    ensures result ==> (issubtype(typeof(other), bytes()) && bytes___len__(self) == bytes___len__(other)
+                        || issubtype(typeof(other), bytearray()))
+    ensures !issubtype(typeof(other), bytearray()) ==> result == object___eq__(self, other)   // a bytearray's changes
 
 function bytes___contains__(self: Ref, item: Ref): Bool
     decreases _
     requires issubtype(typeof(self), bytes())
-    requires @error("Only an int can be looked up in bytes.")(issubtype(typeof(item), int()))
-    requires @error("Provided item may be out of bounds.")(int___byte_bounds__(int___unbox__(item)))
+    requires @explanation("Only an int can be looked up in bytes.")(issubtype(typeof(item), int()))
+    requires @explanation("Provided item may be out of bounds.")(int___byte_bounds__(int___unbox__(item)))
     ensures result == (int___unbox__(item) in __byte_values(self))
 
 function bytes___sil_seq__(self: Ref) : Seq[Ref]
@@ -91,7 +95,7 @@ function bytes___sil_seq__(self: Ref) : Seq[Ref]
 function bytes___add__(self: Ref, other: Ref): Ref
     decreases _
     requires issubtype(typeof(self), bytes())
-    requires @error("Only bytes or a bytearray can be added to bytes.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
+    requires @explanation("Only bytes or a bytearray can be added to bytes.")(issubtype(typeof(other), bytes()) || issubtype(typeof(other), bytearray()))
     requires issubtype(typeof(other), bytearray()) ==> acc(other.bytearray_acc, wildcard)
     ensures typeof(result) == bytes()
     ensures bytes___val__(result) == bytes___val__(self) ++

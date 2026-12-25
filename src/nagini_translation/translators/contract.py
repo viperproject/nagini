@@ -260,9 +260,9 @@ class ContractTranslator(CommonTranslator):
         """Rejects a permission to ``field`` if it is not on the heap."""
         if field.cls.is_adt:
             raise InvalidProgramException(
-                node, code, '{}.{} is a field of an ADT, which cannot change: reading it '
-                'needs no permission, and it cannot be set'.format(field.cls.name,
-                                                                   field.name))
+                node, code, explanation='{}.{} is a field of an ADT, which cannot '
+                'change: reading it needs no permission, and it cannot be set'.format(
+                    field.cls.name, field.name))
 
     def translate_acc_global(self, node: ast.Call, perm: Expr,
                             ctx: Context) -> StmtsAndExpr:

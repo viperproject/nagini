@@ -15,6 +15,7 @@ function str___len__(self: Ref): Int
 // The code points of the string.
 function str___val__(self: Ref): Seq[Int]
     decreases _
+    ensures forall i: Ref :: {object___eq__(self, i), str___val__(i)} (issubtype(typeof(self), str()) && object___eq__(self, i) && issubtype(typeof(i), str())) ==> str___val__(i) == result
 
 function str___create__(len: Int, value: Seq[Int]) : Ref
     decreases _
@@ -71,8 +72,8 @@ function str___add__(self: Ref, other: Ref): Ref
 function str___getitem__(self: Ref, index: Int): Ref
     decreases _
     requires issubtype(typeof(self), str())
-    requires @error("String index may be out of range.")(index >= 0 ==> index < str___len__(self))
-    requires @error("String index may be out of range.")(index < 0 ==> index >= -str___len__(self))
+    requires @explanation("String index may be out of range.")(index >= 0 ==> index < str___len__(self))
+    requires @explanation("String index may be out of range.")(index < 0 ==> index >= -str___len__(self))
     ensures typeof(result) == str()
     ensures index >= 0 ==> str___val__(result) == Seq(str___val__(self)[index])
     ensures index < 0 ==> str___val__(result) == Seq(str___val__(self)[str___len__(self) + index])
@@ -286,7 +287,7 @@ function str___isspace__(s: Seq[Int]): Bool
 function ord(c: Ref): Int
     decreases _
     requires issubtype(typeof(c), str())
-    requires @error("ord() takes a string of length one.")(str___len__(c) == 1)
+    requires @explanation("ord() takes a string of length one.")(str___len__(c) == 1)
     ensures result == str___val__(c)[0]
 
 function str_join(self: Ref, other: Ref): Ref

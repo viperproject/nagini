@@ -79,9 +79,10 @@ class MethodTranslator(CommonTranslator):
                         and sub.func.id == 'Old'):
                     raise InvalidProgramException(
                         sub, 'invalid.contract.call',
-                        'Old() appears in a precondition. There is no earlier '
-                        'state at the start of a call, so Old() is only '
-                        'meaningful in postconditions and loop invariants.')
+                        explanation='Old() appears in a precondition. There is '
+                                    'no earlier state at the start of a call, so '
+                                    'Old() is only meaningful in postconditions '
+                                    'and loop invariants.')
             with ctx.additional_aliases(aliases):
                 stmt, expr = self.translate_expr(pre, ctx, self.viper.Bool, True)
             if stmt:
@@ -125,9 +126,10 @@ class MethodTranslator(CommonTranslator):
                     if isinstance(measure_node, ast.Call):
                         target = self.get_target(measure_node, ctx)
                         if isinstance(target, PythonMethod) and target.predicate:
-                            measure_stmt, measure_args, _ = self.translate_args(target, measure_node.args,
-                                                                                measure_node.keywords, measure_node, ctx)
-                            measure = self.viper.PredicateInstance(measure_args, target.sil_name, pos, info)
+                            measure_stmt, access = self.translate_expr(measure_node, ctx, impure=True)
+                            location = access.loc()
+                            measure = self.viper.PredicateInstance(
+                                self.viper.to_list(location.args()), location.predicateName(), pos, info)
                     if measure is None:
                         measure_stmt, measure = self.translate_expr(measure_node, ctx, target_type=self.viper.Int)
                     decreases_clause = self.viper.DecreasesTuple([measure], condition, pos, info)

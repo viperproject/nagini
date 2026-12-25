@@ -168,7 +168,7 @@ class ExpressionTranslator(CommonTranslator):
         if result is None:
             raise InvalidProgramException(
                 node, 'invalid.none.value',
-                'the result of a call that returns None is used as a value.')
+                explanation='the result of a call that returns None is used as a value.')
         return stmt, result
 
     def translate_Return(self, node: ast.Return, ctx: Context,
@@ -1496,6 +1496,7 @@ class ExpressionTranslator(CommonTranslator):
         """Translate a single comparison of two already-translated operands."""
         position = self.to_position(node, ctx)
         info = self.no_info(ctx)
+        left_type, right_type = self.normalize_type(left_type, ctx), self.normalize_type(right_type, ctx)
 
         if isinstance(op, ast.Is):
             return ([], self.viper.EqCmp(left, right, position, info))

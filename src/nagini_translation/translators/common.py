@@ -782,11 +782,7 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                             arg.funcname() == 'PByteSeq___create__'):
                     args = self.viper.to_list(arg.args())
                     return args[0]
-            int_seq_op = getattr(receiver.cls, '__sil_int_seq__', None)
-            if callable(int_seq_op):
-                self.get_function_call(receiver, '__sil_int_seq__', [arg], [None], 
-                                       node, ctx, position)
-                
+
         # Fallback to getting a Seq[Ref] and then converting to Seq[Int]
         PByteSeq_class = ctx.module.global_module.classes[PBYTESEQ_TYPE]
         seq_ref_exp = self.get_function_call(receiver, '__sil_seq__', [arg], [None],
@@ -1129,6 +1125,8 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
                 ctx, target.sil_name, args, targets, position, self.no_info(ctx),
                 target_method=target, target_node=node)
         error_var = self.get_error_var(node, ctx)
+        if target.type is not None and not targets:     # a discarded result takes a local, not the error var
+            targets = [ctx.current_function.create_variable('discarded', target.type, self.translator).ref()]
         call = self.create_method_call_node(
             ctx, target.sil_name, args, targets + [error_var], position,
             self.no_info(ctx), target_method=target, target_node=node)

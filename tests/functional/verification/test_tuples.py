@@ -143,3 +143,22 @@ def empty_tuple_distinct(t: Tuple[()], u: Tuple[int, str]) -> None:
 def empty_tuple_index(t: Tuple[()], i: int) -> bool:
   #:: ExpectedOutput(application.precondition:assertion.false)
   return t[i] == 0
+
+
+def contains_equal_not_identical(a: object, b: object) -> None:
+  Requires(a == b and a is not b)
+  #:: ExpectedOutput(assert.failed:assertion.false)
+  assert not (a in (b,))
+
+
+def contains_bool_equal_to_int() -> None:
+  #:: ExpectedOutput(assert.failed:assertion.false)
+  assert True not in (1, 2)
+
+
+def contains_identical(x: object, y: object) -> None:
+  assert x in (x, y)
+
+
+def contains_str() -> None:
+  assert "c" not in ("a", "b")

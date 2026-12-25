@@ -192,10 +192,15 @@ class Reason:
     def _library_explanation(self) -> Optional[str]:
         """
         What the library's contract says about a reason in it: the message of
-        its @error annotation, or for missing permission the access it requires.
+        its @error annotation, and unless diagnostics are plain, that of its
+        @explanation annotation (the messages upstream Nagini does not have) or
+        for missing permission the access it requires.
         """
         try:
             error = annotation(self.offending_node, 'error')
+            if error is not None or config.plain_diagnostics:
+                return error
+            error = annotation(self.offending_node, 'explanation')
             if error is None and self.identifier == 'insufficient.permission':
                 return required_permission(self.offending_node)
             return error
@@ -212,7 +217,7 @@ class Reason:
         """
         reason = self._reason_string or self._node
         if reason is None and self.identifier in VAGUE_REASONS:
-            explanation = None if config.plain_diagnostics else self._library_explanation()
+            explanation = self._library_explanation()
             if explanation is not None:
                 return explanation
             elif not show_viper_reason:

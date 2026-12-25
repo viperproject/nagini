@@ -10,6 +10,7 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 import ast
 from nagini_translation.lib import config
 from nagini_translation.lib.util import (
+    InvalidProgramException,
     get_containing_member,
     get_target_name,
     pprint,
@@ -246,7 +247,7 @@ VAGUE_REASONS = {
 
 # Prose for InvalidProgramException codes that are otherwise shown verbatim.
 # Only codes raised without an explicit message need an entry; raise sites
-# that pass ``message=`` take precedence.
+# that pass a message or an explanation take precedence.
 INVALID_PROGRAM_MESSAGES = {
     'purity.violated':
         'an impure construct (e.g. a call to a non-@Pure function or method) '
@@ -303,14 +304,14 @@ INVALID_PROGRAM_MESSAGES = {
 }
 
 
-def invalid_program_message(code: str, message: str = None) -> str:
+def invalid_program_message(e: InvalidProgramException) -> str:
     """
-    User-facing text for an InvalidProgramException: an explicit message from
-    the raise site, prose for known codes, the bare code otherwise — or the bare
-    code alone for plain diagnostics.
+    User-facing text for an InvalidProgramException: the raise site's message;
+    unless diagnostics are plain, its explanation or the prose for its code;
+    the bare code otherwise.
     """
-    if config.plain_diagnostics:
-        return code
-    return message or INVALID_PROGRAM_MESSAGES.get(code, code)
+    if e.message or config.plain_diagnostics:
+        return e.message or e.code
+    return e.explanation or INVALID_PROGRAM_MESSAGES.get(e.code, e.code)
 
 

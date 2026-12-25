@@ -341,8 +341,9 @@ class ProgramTranslator(CommonTranslator):
             # override cannot be checked against it.
             raise InvalidProgramException(
                 method.node, 'invalid.override',
-                '{} overrides the built-in {}.{} and has to be @Pure.'.format(
-                    method.name, method.overrides.cls.name, method.name))
+                explanation='{} overrides the built-in {}.{} and has to be '
+                            '@Pure.'.format(method.name, method.overrides.cls.name,
+                                            method.name))
         old_function = ctx.current_function
         ctx.current_function = method.overrides
         pos = self.viper.to_position(method.node, ctx.position, py_node=method)

@@ -211,7 +211,7 @@ def _slim_debug(result: dict) -> dict:
     if config.plain_diagnostics:
         # Plain diagnostics (--plain-diagnostics): no debug payloads, no phase
         # timings, no pointer to the recorded archive, nothing of the Viper
-        # level.
+        # level, and of a failure only its own position, not the reason's.
         result.pop('timings', None)
         result.pop('recordedAt', None)
         result.pop('viperProgram', None)
@@ -219,8 +219,8 @@ def _slim_debug(result: dict) -> dict:
         result['diagnostics'] = [d for d in result.get('diagnostics', [])
                                  if not d.get('recordedOnly')]
         for d in result.get('diagnostics', []):
-            d.pop('debug', None)
-            d.pop('counterexample', None)
+            for key in ('debug', 'counterexample', 'reasonPosition', 'reasonFile'):
+                d.pop(key, None)
         return result
     if not set((result.get('members') or {}).values()) & {MEMBER_IN_FLIGHT, MEMBER_NOT_STARTED}:
         result.pop('members', None)  # every member has a result: the diagnostics say it all
@@ -422,7 +422,7 @@ async def verify_method(path: str, methods: List[str],
                         translate_only: bool = False,
                         job_token: Optional[str] = None,
                         ctx: Optional[Context] = None) -> dict:
-    """Verify selected methods of a file (fast, via Nagini's --select).
+    """Verify selected methods of a file (via Nagini's --select).
 
     `path` should be absolute (see `verify_file`). `methods` is a list of
     member names: a top-level function by its bare name (e.g. `["my_func"]`),

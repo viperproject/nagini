@@ -21,6 +21,7 @@ from mcp.server.mcpserver.tools import Tool
 
 from nagini_translation import mcp_server
 from nagini_translation.lib import config
+from nagini_translation.lib.errors.messages import INVALID_PROGRAM_MESSAGES
 
 
 _DIAG_KEYS = {"file", "startLine", "startCol", "endLine", "endCol", "severity",
@@ -168,7 +169,19 @@ def _full_and_plain(src):
     return full, plain
 
 
-def test_library_precondition_failure_reports_its_message_unless_plain(service):
+def test_library_precondition_failure_reports_its_error_message(service):
+    mcp_server._service = service
+    full, plain = _full_and_plain(
+        "def f() -> None:\n"
+        "    l = [1, 2, 3]\n"
+        "    l[-1] = 0\n")
+    assert full["code"] == "call.precondition:assertion.false"
+    assert full["reason"] == plain["reason"] == "List index may be negative."
+    assert os.path.basename(full["reasonFile"]) == "list.sil"
+    assert not {"reasonPosition", "reasonFile"} & plain.keys()
+
+
+def test_library_precondition_failure_reports_its_explanation_unless_plain(service):
     mcp_server._service = service
     full, plain = _full_and_plain(
         "def f() -> None:\n"
@@ -176,8 +189,32 @@ def test_library_precondition_failure_reports_its_message_unless_plain(service):
         "    del l[-1]\n")
     assert full["code"] == "call.precondition:assertion.false"
     assert full["reason"] == "List index may be negative."
-    assert os.path.basename(full["reasonFile"]) == "list.sil"
     assert plain["reason"] == ""
+
+
+def test_invalid_program_reports_its_message_and_unless_plain_its_explanation(service):
+    mcp_server._service = service
+    full, plain = _full_and_plain(
+        "from nagini_contracts.contracts import *\n\n"
+        "@Ghost\n"
+        "def f(i: int) -> None:\n"
+        "    assert i == 0\n")
+    assert full["message"] == plain["message"] == (
+        "Invalid program: Use the Assert contract function when working with ghost elements.")
+    full, plain = _full_and_plain(
+        "from nagini_contracts.contracts import *\n\n"
+        "def f(x: int) -> None:\n"
+        "    Requires(Old(x) > 0)\n")
+    assert full["message"].startswith("Invalid program: Old() appears in a precondition.")
+    assert plain["message"] == "Invalid program: invalid.contract.call"
+    full, plain = _full_and_plain(
+        "from nagini_contracts.contracts import *\n\n"
+        "@Pure\n"
+        "def f(x: int) -> int:\n"
+        "    Ensures(Result() == Old(x))\n"
+        "    return x\n")
+    assert full["message"] == "Invalid program: " + INVALID_PROGRAM_MESSAGES["old.in.pure"]
+    assert plain["message"] == "Invalid program: old.in.pure"
 
 
 def test_library_permission_failure_names_the_access_unless_plain(service):

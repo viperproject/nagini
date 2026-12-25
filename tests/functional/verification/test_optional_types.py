@@ -88,3 +88,10 @@ def complex_expression(o1: Optional[Cont1], b: bool) -> None:
         o1.c2.v = 12
     #:: ExpectedOutput(expression.undefined:value.none)
     tmp = o1.c2.v
+
+def compare_none_typed(a: Optional[Cont1], want: Optional[int]) -> None:
+    Requires(a is None and want is None)
+    assert want is None
+    assert a == want and want == a
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert a != want

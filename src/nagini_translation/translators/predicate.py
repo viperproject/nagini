@@ -32,6 +32,7 @@ class PredicateTranslator(CommonTranslator):
             raise InvalidProgramException(pred.node, 'invalid.predicate')
         assert ctx.current_function is None
         ctx.current_function = pred
+        self.bind_type_vars(pred, ctx)
         args = []
         arg_types = self.viper.TrueLit(self.no_position(ctx), self.no_info(ctx))
         for name, arg in pred.args.items():

@@ -1805,8 +1805,8 @@ class StatementTranslator(CommonTranslator):
         if cond_stmt:
             raise InvalidProgramException(
                 node, 'purity.violated',
-                message='the while-loop condition calls an impure function or '
-                        'method; loop guards must be pure.')
+                explanation='the while-loop condition calls an impure function '
+                            'or method; loop guards must be pure.')
         invariants, cond_low = self._translate_while_invariants(node, cond, ctx)
         if ctx.sif == 'prob':
             rule_pos = self.to_position(node.test, ctx, rules=rules.BRANCH_CONDITION_ASSERT)

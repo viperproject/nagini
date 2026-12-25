@@ -1,7 +1,7 @@
 # Any copyright is dedicated to the Public Domain.
 # http://creativecommons.org/publicdomain/zero/1.0/
 
-from typing import List, Optional, Tuple
+from typing import Generic, List, Optional, Tuple, TypeVar
 from nagini_contracts.contracts import *
 
 
@@ -168,6 +168,41 @@ class Node:
 def predicate(o: Optional[Node]) -> None:
     Requires(Implies(o is not None, Acc(o.inv(), 1/2)))
     Ensures(Implies(o is not None, Acc(o.inv(), 1/2)))
+
+
+T = TypeVar('T')
+
+
+class Tree(Generic[T]):
+    def __init__(self, key: T) -> None:
+        self.key = key
+        self.left: Optional[Tree[T]] = None
+        self.big = False
+        Ensures(Acc(self.left) and Acc(self.big))
+
+    @Predicate
+    def tree(self) -> bool:
+        return (Acc(self.left) and Acc(self.big) and
+                Implies(self.left is not None, self.left.tree() and self.big))
+
+
+def predicate_in_boolop(l: Tree[int]) -> Tree[int]:
+    Requires(l.tree())
+    Ensures(Result().tree())
+    t = Tree(1)
+    t.left = l
+    t.big = True
+    Fold(t.tree())
+    return t
+
+
+def predicate_in_boolop_false(l: Tree[int]) -> None:
+    Requires(l.tree())
+    t = Tree(1)
+    t.left = l
+    t.big = False
+    #:: ExpectedOutput(fold.failed:assertion.false)
+    Fold(t.tree())
 
 
 def may_set(o: Optional[A]) -> None:
