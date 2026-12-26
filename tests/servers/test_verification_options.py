@@ -254,6 +254,71 @@ def test_a_request_with_other_backend_options_is_refused(service, tmp_path,
     assert budgets(results[quick]) == [500]
 
 
+# -- selection ----------------------------------------------------------------
+
+_PROPERTIES_SRC = (
+    "from nagini_contracts.contracts import *\n\n"
+    "class Cell:\n"
+    "    def __init__(self) -> None:\n"
+    "        self.v = 1\n"
+    "        Ensures(Acc(self.v))\n\n"
+    "    @property\n"
+    "    def right(self) -> int:\n"
+    "        Requires(Acc(self.v))\n"
+    "        return self.v\n\n"
+    "    @right.setter\n"
+    "    def right(self, n: int) -> None:\n"
+    "        Requires(Acc(self.v))\n"
+    "        Ensures(Acc(self.v) and self.v == n)\n"
+    "        self.v = n\n\n"
+    "    @property\n"
+    "    def wrong(self) -> int:\n"
+    "        Ensures(Result() == 7)\n"
+    "        return 1\n")
+
+
+def test_a_selected_property_is_verified(service, tmp_path):
+    path = _write(tmp_path, "props.py", _PROPERTIES_SRC)
+    right = service.verify(path, selected=["Cell.right"])
+    assert right.success
+    wrong = service.verify(path, selected=["Cell.wrong"])
+    assert not wrong.success and "wrong" in wrong.diagnostics[0].message
+
+
+def test_a_selected_overriding_predicate_is_verified(service, tmp_path):
+    path = _write(tmp_path, "family.py", (
+        "from nagini_contracts.contracts import *\n\n"
+        "class Cell:\n"
+        "    def __init__(self) -> None:\n"
+        "        self.v = 1\n"
+        "        Ensures(Acc(self.v))\n\n"
+        "    @Predicate\n"
+        "    def inv(self) -> bool:\n"
+        "        return Acc(self.v)\n\n"
+        "class Sub(Cell):\n"
+        "    @Predicate\n"
+        "    def inv(self) -> bool:\n"
+        "        return self.v > 0\n\n"
+        "class Unframed(Cell):\n"
+        "    def __init__(self) -> None:\n"
+        "        self.w = 1\n\n"
+        "    @Predicate\n"
+        "    def inv(self) -> bool:\n"
+        "        return self.w > 0\n"))
+    for selected in ("Cell", "Sub.inv", "Unframed.inv"):
+        result = service.verify(path, selected=[selected])
+        assert not result.success and not result.translation_failed
+        assert "Predicate inv might not be well-formed" in result.diagnostics[0].message
+
+
+def test_a_selected_name_of_nothing_is_an_error(service, tmp_path):
+    path = _write(tmp_path, "unknown.py", _PROPERTIES_SRC)
+    for selected in (["nope"], ["Cell.right", "nope"]):
+        result = service.verify(path, selected=selected)
+        assert not result.success and result.translation_failed
+        assert "nothing to verify is called nope" in result.diagnostics[0].message
+
+
 # -- include_viper ------------------------------------------------------------
 
 def test_include_viper_returns_translated_program(service, tmp_path):

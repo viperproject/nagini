@@ -637,14 +637,18 @@ class ProgramTranslator(CommonTranslator):
         """
         Checks if the given element is among those selected to be verified, and
         adds its Silver name to the list of selected Silver names later used when
-        computing which parts of the program to give to Viper.
+        computing which parts of the program to give to Viper. The names that
+        select an element are recorded in ``self.selecting``.
         """
         actual_name = node.sil_name if name is None else name
         if selected_names is None:
             return
-        if (node.name in selected or
-                (hasattr(node, 'cls') and node.cls and
-                 (node.cls.name + '.' + node.name in selected or node.cls.name in selected))):
+        names = {node.name}
+        if getattr(node, 'cls', None):
+            names |= {node.cls.name + '.' + node.name, node.cls.name}
+        selecting = names & selected
+        if selecting:
+            self.selecting |= selecting
             selected_names.append(actual_name)
 
     def create_functions_domain(self, constants: List, ctx: Context):
@@ -1427,6 +1431,7 @@ class ProgramTranslator(CommonTranslator):
         # Silver names of the set of nodes which have been selected by the user
         # to be verified (if any).
         selected_names = []
+        self.selecting = set()
 
         # List of classes that define algebraic data types
         adt_list = []
@@ -1537,6 +1542,11 @@ class ProgramTranslator(CommonTranslator):
                         # in object are already minimal.
                         raise InvalidProgramException(func.node,
                                                       'invalid.override')
+                for prop in cls.fields.values():
+                    if isinstance(prop, PythonMethod):
+                        self.track_dependencies(selected_names, selected, prop, ctx)
+                        if prop.setter:
+                            self.track_dependencies(selected_names, selected, prop.setter, ctx)
                 for method_name in cls.methods:
                     method = cls.methods[method_name]
                     threading_ids_constants.append(
@@ -1626,21 +1636,22 @@ class ProgramTranslator(CommonTranslator):
                     all_names.append(name)
                     self.track_dependencies(selected_names, selected, operation, ctx, name)
 
-        for root in predicate_families:
-            self.track_dependencies(selected_names, selected, root, ctx)
-            preds, pred_self_framing_checks = self.translate_predicate_family(root, predicate_families[root], ctx)
-            for pred in preds:
-                pred_name = pred.name()
-                all_names.append(pred_name)
-                self.track_dependencies(selected_names, selected, root, ctx, pred_name)
-            for check_method in pred_self_framing_checks:
-                method_name = check_method.name()
-                all_names.append(method_name)
-                self.track_dependencies(selected_names, selected, root, ctx, method_name)
+        for root, family in predicate_families.items():
+            preds, pred_self_framing_checks = self.translate_predicate_family(root, family, ctx)
+            names = [member.name() for member in preds + pred_self_framing_checks]
+            all_names.extend(names)
+            # A family is verified as a whole, whichever of its predicates is selected.
+            for pred in family:
+                for name in [root.sil_name] + names:
+                    self.track_dependencies(selected_names, selected, pred, ctx, name)
             predicates.extend(preds)
             methods.extend(pred_self_framing_checks)
 
 
+        if selected and selected - self.selecting:
+            unknown = ', '.join(sorted(selected - self.selecting))
+            raise InvalidProgramException(None, 'unknown.selection', explanation=
+                                          'nothing to verify is called %s.' % unknown)
         if not selected:
             selected_names = all_names
             selected_names.extend(['main'])
