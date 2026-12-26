@@ -1130,7 +1130,8 @@ class StatementTranslator(CommonTranslator):
                 res_type = self.get_type(node.value, ctx)
                 res_var = ctx.current_function.create_variable('expr_res', res_type,
                                                                self.translator)
-                assign = self.viper.LocalVarAssign(res_var.ref(), val, pos, info)
+                assign = self.viper.LocalVarAssign(res_var.ref(), self.to_ref(val, ctx),
+                                                   pos, info)
                 stmt.append(assign)
             return stmt
         elif isStr(node.value) or isEllipsis(node.value):
