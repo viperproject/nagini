@@ -1484,6 +1484,9 @@ class ProgramTranslator(CommonTranslator):
                     if module is not module.global_module:
                         all_names.append(method.sil_name)
                     self.translate_default_args(method, ctx)
+                if isinstance(container, PythonClass):
+                    for method in container.static_methods.values():
+                        self.translate_default_args(method, ctx)
                 for pred in container.predicates.values():
                     if module is not module.global_module:
                         all_names.append(pred.sil_name)
