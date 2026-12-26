@@ -6,7 +6,7 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
 import ast
 from contextlib import contextmanager
-from typing import List, Optional, Union, Tuple, Callable
+from typing import Callable, Iterator, List, Optional, Tuple, Union
 
 from nagini_contracts.contracts import (
     CONTRACT_FUNCS, GHOST_BUILTINS, CONTRACT_WRAPPER_FUNCS,
@@ -20,7 +20,8 @@ from nagini_contracts.obligations import OBLIGATION_CONTRACT_FUNCS
 from nagini_translation.lib.constants import OBJECT_TYPE, THREADING
 from nagini_translation.lib.program_nodes import (
     MethodType, PythonModule, PythonType, PythonMethod, PythonIOOperation,
-    PythonVarBase, PythonClass, PythonNode, PythonField, UnionType, GenericType
+    PythonVarBase, PythonGlobalVar, PythonClass, PythonNode, PythonField, UnionType,
+    GenericType
     )
 from nagini_translation.lib.context import Context
 from collections import OrderedDict
@@ -30,6 +31,7 @@ from nagini_translation.lib.resolver import lookup_scopes, name_scope
 from nagini_translation.lib.util import (
     get_func_name,
     construct_lambda_prefix,
+    match_pattern_names,
     InvalidProgramException,
     UnsupportedException,
 )
@@ -537,25 +539,21 @@ class GhostChecker(ast.NodeVisitor):
             self.is_ghost(value) # Set flags on value
 
     def visit_For(self, node: ast.For):
-        is_iter_ghost = self.is_ghost(node.iter)
-        if is_iter_ghost:
-            # Set is_ghost flag of all vars
-            def set_var_ghost(var: PythonVarBase) -> None:
-                var.is_ghost = True
-            if not self.call_on_vars(node.target, set_var_ghost):
+        node.is_ghost = self.is_ghost(node.iter) or self.in_ghost_ctx
+        if node.is_ghost:
+            if not self.call_on_vars(node.target, lambda var: self.set_var_ghost(var, node)):
                 # Iterating over a ghost collection into a target that cannot be
                 # made ghost (e.g. a field or a subscript) is not allowed.
                 raise InvalidProgramException(node, 'invalid.ghost.For')
         else:
-            # We do not allow loop vars to be defined ghost elsewhere
+            # No target can be ghost if we have a regular iterator
             def check_var(var: PythonVarBase) -> None:
                 if var.is_ghost:
                     raise InvalidProgramException(node, 'invalid.ghost.For')
             self.call_on_vars(node.target, check_var)
-        self.check_control_flow(is_iter_ghost, node.iter, node.body, node.orelse)
+        self.check_control_flow(node.is_ghost, [node.iter], node.body, node.orelse)
 
-        node.is_ghost = is_iter_ghost
-        self.set_contains_ghost(node, is_iter_ghost, node.iter, *node.body, *node.orelse)
+        self.set_contains_ghost(node, node.is_ghost, node.iter, *node.body, *node.orelse)
 
     def call_on_vars(self, expr: ast.expr, f: Callable[[PythonVarBase], None]) -> bool:
         """
@@ -578,23 +576,126 @@ class GhostChecker(ast.NodeVisitor):
 
     def visit_While(self, node: ast.While):
         is_test_ghost = self.is_ghost(node.test)
-        self.check_control_flow(is_test_ghost, node.test, node.body, node.orelse)
+        self.check_control_flow(is_test_ghost, [node.test], node.body, node.orelse)
 
         node.is_ghost = is_test_ghost
         self.set_contains_ghost(node, is_test_ghost, node.test, *node.body, *node.orelse)
 
     def visit_If(self, node: ast.If):
         is_test_ghost = self.is_ghost(node.test)
-        self.check_control_flow(is_test_ghost, node.test, node.body, node.orelse)
+        self.check_control_flow(is_test_ghost, [node.test], node.body, node.orelse)
 
         node.is_ghost = is_test_ghost
         self.set_contains_ghost(node, is_test_ghost, node.test, *node.body, *node.orelse)
 
-    def check_control_flow(self, is_test_ghost: bool, test: ast.expr, body: List[ast.stmt], orelse: List[ast.stmt]):
+    def visit_Match(self, node: ast.Match):
+        guards = [case.guard for case in node.cases if case.guard is not None]
+        is_subject_ghost = self.is_ghost(node.subject)
+        node.is_ghost = (self.in_ghost_ctx or is_subject_ghost or
+                         any([self.is_pattern_ghost(case.pattern) for case in node.cases]))
+        if node.is_ghost:
+            # The guards may read the names the patterns bind.
+            self.check_match_bindings(node)
+        are_guards_ghost = any([self.is_ghost(guard) for guard in guards])
+        if not node.is_ghost:
+            node.is_ghost = are_guards_ghost
+            self.check_match_bindings(node)
+
+        body = [stmt for case in node.cases for stmt in case.body]
+        self.check_control_flow(node.is_ghost, [node.subject] + guards, body, [])
+
+        self.set_contains_ghost(node, node.is_ghost, node.subject, *guards, *body)
+
+    def is_pattern_ghost(self, pattern: ast.pattern) -> bool:
+        """
+        Returns whether matching the pattern needs a ghost value, class or field.
+        """
+        for sub_pattern in ast.walk(pattern):
+            if isinstance(sub_pattern, ast.MatchValue) and self.is_ghost(sub_pattern.value):
+                return True
+            if isinstance(sub_pattern, ast.MatchClass):
+                if self.is_ghost(sub_pattern.cls):
+                    return True
+                cls = self.get_target(sub_pattern.cls, self.ctx)
+                if isinstance(cls, PythonClass):
+                    fields = [cls.get_field(attr) for attr in sub_pattern.kwd_attrs]
+                    if any([self.is_ghost(field) for field in fields if field is not None]):
+                        return True
+        return False
+
+    def check_match_bindings(self, node: ast.Match) -> None:
+        """
+        Makes the variables the patterns of a ghost match statement bind ghost, and
+        checks that those of a regular one are regular.
+        """
+        function = self.ctx.actual_function
+        if function is None:
+            return  # Nagini does not support these patterns and reports that itself.
+        for name in [name for case in node.cases for name in match_pattern_names(case.pattern)]:
+            var = function.get_variable(name)
+            if node.is_ghost:
+                if var is None:
+                    raise InvalidProgramException(
+                        node, 'invalid.ghost.match',
+                        "A ghost match statement cannot bind the name of a caught exception.")
+                self.set_var_ghost(var, node)
+            elif var is not None and self.is_ghost(var):
+                raise InvalidProgramException(
+                    node, 'invalid.ghost.match',
+                    "A regular match statement cannot bind a ghost variable.")
+
+    def set_var_ghost(self, var: PythonVarBase, node: Union[ast.For, ast.Match]) -> None:
+        """
+        Makes a variable ghost that the given ghost statement binds. It cannot be
+        global and, in a regular function, has to be a local that no regular code uses.
+        """
+        if self.is_ghost(var):
+            return
+        function = self.ctx.actual_function
+        if function is None or isinstance(var, PythonGlobalVar) or not (
+                function.is_ghost or
+                function.locals.get(var.name) is var and
+                not any(var.name in self.regular_names(stmt) for stmt in function.node.body)):
+            raise InvalidProgramException(
+                node, 'invalid.ghost.' + ('match' if isinstance(node, ast.Match) else 'For'),
+                "Ghost code cannot bind a variable that regular code may use.")
+        var.is_ghost = True
+
+    def regular_names(self, node: ast.AST, is_regular: bool = False) -> Iterator[str]:
+        """
+        The names used by the regular code in the given tree that has already been
+        checked. Expressions without a flag are part of the closest flagged node.
+        """
+        is_ghost = getattr(node, 'is_ghost', None)
+        if is_ghost:
+            return
+        is_regular = is_ghost is False or (is_regular and not isinstance(node, ast.stmt))
+        if is_regular and isinstance(node, ast.Name):
+            yield node.id
+        elif isinstance(node, (ast.DictComp, ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+            # The loop variables are not those of the function.
+            yield from self.regular_names(node.generators[0].iter, is_regular)
+            bound = {name.id for generator in node.generators
+                     for name in ast.walk(generator.target) if isinstance(name, ast.Name)}
+            for child in ast.iter_child_nodes(node):
+                yield from (name for name in self.regular_names(child, is_regular)
+                            if name not in bound)
+            return
+        elif is_regular and isinstance(node, ast.Match):
+            for case in node.cases:
+                yield from match_pattern_names(case.pattern)
+        for child in ast.iter_child_nodes(node):
+            yield from self.regular_names(child, is_regular)
+
+    def check_control_flow(self, is_test_ghost: bool, tests: List[ast.expr], body: List[ast.stmt], orelse: List[ast.stmt]):
         if is_test_ghost:
             old_ctx = self.in_ghost_ctx
             self.in_ghost_ctx = True
-            self.check_for_call(test)
+            for test in tests:
+                if isinstance(test, ast.Call):
+                    self.check_call(test)
+                else:
+                    self.check_for_call(test)
 
         for stmt in body:
             self.visit(stmt)
@@ -867,7 +968,9 @@ class GhostChecker(ast.NodeVisitor):
             call.is_ghost = res
             call.contains_ghost = True
             call.is_pure = True
-            return res, None
+            if res or self.in_ghost_ctx:
+                return self._check_ghost_func(call)
+            return False, None
         elif func_name in IO_MIXED_RETURN_FUNCS:
             # The result consists of a regular value and a place.
             call.is_ghost = False
@@ -1109,10 +1212,12 @@ class GhostChecker(ast.NodeVisitor):
             is_func_ghost = self.is_ghost(arg) or is_func_ghost
         for kw in call.keywords:
             is_func_ghost = self.is_ghost(kw.value) or is_func_ghost
-        call.is_ghost = is_func_ghost
-        call.contains_ghost = is_func_ghost or self._args_contain_ghost(call)
         call.is_pure = True
-        return is_func_ghost, None
+        if is_func_ghost:
+            return self._check_ghost_func(call)
+        call.is_ghost = False
+        call.contains_ghost = self._args_contain_ghost(call)
+        return False, None
 
     def only_equivalent_signatures(self, funcs: List[PythonMethod]) -> bool:
         """

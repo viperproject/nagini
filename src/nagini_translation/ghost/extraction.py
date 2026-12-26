@@ -296,6 +296,14 @@ class ProgramExtractor:
         new_orelse = self._extract_body(node.orelse)
         return ast.If(new_test, new_body, new_orelse)
 
+    def extract_Match(self, node: ast.Match) -> ast.AST:
+        new_cases = [
+            ast.match_case(case.pattern, case.guard and self.extract(case.guard),
+                           self._extract_body(case.body, ast.Pass()))
+            for case in node.cases
+        ]
+        return ast.Match(self.extract(node.subject), new_cases)
+
     def extract_While(self, node: ast.While) -> ast.AST:
         new_test = self.extract(node.test)
         new_body = self._extract_body(node.body, ast.Pass())
