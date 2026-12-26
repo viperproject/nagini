@@ -2,7 +2,7 @@
 # http://creativecommons.org/publicdomain/zero/1.0/
 
 from enum import IntEnum
-from typing import List
+from typing import List, Tuple
 from nagini_contracts.contracts import *
 from dataclasses import dataclass, field
 
@@ -111,3 +111,29 @@ def test_default_val_enum() -> None:
 
     #:: ExpectedOutput(assert.failed:assertion.false)
     assert c.color == c2.color
+
+
+EMPTY = 7
+
+
+@dataclass
+class Named:
+    value: int = EMPTY
+    negative: int = -1
+    pair: Tuple[int, int] = (0, EMPTY)
+
+
+@dataclass(frozen=True)
+class NamedFrozen:
+    value: int = EMPTY
+
+
+def test_named_defaults() -> None:
+    EMPTY = 'local'
+    n = Named()
+    assert n.value == 7 and n.negative == -1
+    assert n.pair[0] == 0 and n.pair[1] == 7
+    assert Named(1).value == 1
+    assert NamedFrozen().value == 7
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert Named(1).value == 7

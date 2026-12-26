@@ -50,7 +50,7 @@ from nagini_translation.lib.views import (
     CombinedDict,
     IOOperationContentDict,
 )
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 
 class ContainerInterface(metaclass=ABCMeta):
@@ -530,6 +530,16 @@ class TypeVar(PythonType, ContainerInterface):
         return self
 
 
+class DataclassField(NamedTuple):
+    """
+    A field as the body of a dataclass declares it.
+    """
+    cls: 'PythonClass'
+    annotation: ast.expr
+    default: Optional[ast.expr]
+    default_factory: Optional[str]
+
+
 class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
     """
     Represents a class in the Python program.
@@ -560,6 +570,8 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
         self.type = None  # infer, domain type
         self.interface = interface
         self.dataclass = False
+        # The fields the class body declares, in order (DataclassField).
+        self.dataclass_fields = OrderedDict()
         self.implicit_init = False
         self.frozen = False
         self.enum = False
@@ -579,6 +591,24 @@ class PythonClass(PythonType, PythonNode, PythonScope, ContainerInterface):
         # defining an algebraic data type or one of its constructors.
         # This flag is set transitively across subclasses.
         self.is_ghost = False # infer
+
+    @property
+    def members(self) -> List[OrderedDict]:
+        """What the class body binds and the attributes of its instances, by name."""
+        return [self.fields, self.static_fields, self.functions, self.methods,
+                self.static_methods, self.predicates, self.classes]
+
+    @property
+    def all_dataclass_fields(self) -> OrderedDict[str, DataclassField]:
+        """
+        The fields of the __init__ Python makes for a dataclass: those of its
+        superclasses first, where one declared again keeps its place.
+        """
+        res = OrderedDict()
+        if self.superclass:
+            res.update(self.superclass.python_class.all_dataclass_fields)
+        res.update(self.dataclass_fields)
+        return res
 
     def class_type_args(self) -> Dict['TypeVar', 'PythonType']:
         if self.superclass:

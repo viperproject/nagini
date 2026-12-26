@@ -40,6 +40,7 @@ from nagini_translation.lib.program_nodes import (
     MethodType,
     PythonClass,
     PythonField,
+    PythonGlobalVar,
     PythonMethod,
     PythonModule,
     PythonNode,
@@ -508,11 +509,20 @@ class ProgramTranslator(CommonTranslator):
             return bool(annotation) and not (
                 deferred or isStr(annotation) or isNameConstant(annotation))
 
-        for arg in method.args.values():
-            if arg.node and evaluated(arg.node.annotation):
+        implicit_init = method.cls and method.cls.implicit_init and method.name == '__init__'
+        if implicit_init:
+            # Python evaluates the annotations of the class body's fields.
+            annotations = [f.annotation for f in method.cls.dataclass_fields.values()]
+        else:
+            annotations = [arg.node.annotation for arg in method.args.values() if arg.node]
+        for annotation in annotations:
+            if evaluated(annotation):
                 definition_deps.update(
-                    self.named_class_deps(arg.node.annotation, method.module, ctx))
+                    self.named_class_deps(annotation, method.module, ctx))
+        for arg in method.args.values():
             if arg.default and not arg.default_factory:
+                if implicit_init:
+                    self._check_dataclass_default(arg.default, ctx)
                 ctx.current_function = DefinitionScope(arg.default)
                 stmt, expr = self.translate_expr(arg.default, ctx)
                 ctx.current_function = None
@@ -522,6 +532,20 @@ class ProgramTranslator(CommonTranslator):
             definition_deps.update(
                 self.named_class_deps(method.node.returns, method.module, ctx))
 
+
+    def _check_dataclass_default(self, default: ast.expr, ctx: Context) -> None:
+        """
+        Python evaluates the default once, when the class is defined, so it may
+        only name variables that do not change.
+        """
+        if isinstance(default, ast.Tuple):
+            for element in default.elts:
+                self._check_dataclass_default(element, ctx)
+        elif isinstance(default, (ast.Name, ast.Attribute)):
+            target = self.get_target(default, ctx)
+            if not (isinstance(target, PythonGlobalVar) and target.is_final):
+                raise UnsupportedException(default,
+                    'dataclass field default that is not a variable assigned exactly once')
 
     def _create_predefined_fields(self,
                                   ctx: Context) -> List[Field]:

@@ -38,6 +38,7 @@ from nagini_translation.lib.constants import (
 )
 from nagini_translation.lib.program_nodes import (
     ContainerInterface,
+    DataclassField,
     Exit,
     GenericType,
     MethodType,
@@ -873,7 +874,12 @@ class Analyzer(ast.NodeVisitor):
 
         # Parse fields, add implicit args and post conditions
         args.append(self._create_arg_ast(node, 'self', None))
-        for name, field in self.current_class.fields.items():
+        fields = self.current_class.all_dataclass_fields
+        for name, declared in fields.items():
+            field = self.current_class.get_field(name)
+            if field is None:
+                raise UnsupportedException(node, 'dataclass field ' + name +
+                                           ' that a superclass has as a static field')
             args.append(self._create_arg_ast(node, name, field.type.name))
             self_attr = ast.Attribute(self._create_name_ast('self', node), name, ast.Load(), lineno=node.lineno, col_offset=0)
             if not self.current_class.frozen:
@@ -881,9 +887,16 @@ class Analyzer(ast.NodeVisitor):
             postconditions.append(self._create_comp_postcondition(node,
                             ast.Attribute(self._create_name_ast('self', node), name, ast.Load(), lineno=node.lineno, col_offset=0),
                             self._create_name_ast(name, node), ast.Is()))
-            if getattr(field, 'result', None) is not None:
-                defaults.append(field.result)
-                field.result = None
+            default = declared.default
+            if default is not None:
+                names = {n.id for n in ast.walk(default) if isinstance(n, ast.Name)}
+                if names and declared.cls.module is not self.module:
+                    raise UnsupportedException(node, 'inherited dataclass field ' + name +
+                                               ' whose default is a name of another module')
+                if any(n in members for members in declared.cls.members for n in names):
+                    raise UnsupportedException(node, 'dataclass field ' + name +
+                                               ' whose default is a name of the class body')
+                defaults.append(default)
 
         ast_arguments = ast.arguments([], args, None, [], [], None, defaults)
 
@@ -898,13 +911,24 @@ class Analyzer(ast.NodeVisitor):
 
         # Propagate default_factory info to the method args
         method = self.current_class.methods['__init__']
-        for name, field in self.current_class.fields.items():
-            if getattr(field, 'default_factory', None):
-                method.args[name].default_factory = field.default_factory
+        for name, declared in fields.items():
+            if declared.default_factory:
+                method.args[name].default_factory = declared.default_factory
 
         node.body.append(function_def)
         self.current_class.implicit_init = True
         return
+
+    def _is_dataclass_default(self, value: ast.expr) -> bool:
+        """
+        Whether this is supported as a dataclass field's default: a constant,
+        a unary operator on one, a name, an attribute or a tuple of those.
+        """
+        if isinstance(value, ast.Tuple):
+            return all(self._is_dataclass_default(e) for e in value.elts)
+        if isinstance(value, ast.UnaryOp):
+            return isinstance(value.operand, ast.Constant)
+        return isinstance(value, (ast.Constant, ast.Name, ast.Attribute))
 
     def _create_arg_ast(self, node, arg: str, type_name: Optional[str] = None) -> ast.arg:
         name_node = None
@@ -1557,6 +1581,7 @@ class Analyzer(ast.NodeVisitor):
                 self.deferred_tasks.append(todo)
                 return
             elif (self.current_class.dataclass and
+                    isinstance(node._parent, ast.AnnAssign) and
                     not self.types.is_class_var(tuple(self.current_class.full_name),
                                                 node.id)):
                 # Node is a field of a dataclass
@@ -1564,23 +1589,10 @@ class Analyzer(ast.NodeVisitor):
                     return
 
                 assign = node._parent
-                if isinstance(assign, ast.Assign):
-                    if not len(assign.targets) == 1:
-                        raise UnsupportedException(assign,
-                            'only simple assignments allowed for dataclass fields')
-                    if (isinstance(assign.value, ast.Call)
-                            and isinstance(assign.value.func, ast.Name)
-                            and assign.value.func.id == 'field'):
-                        raise UnsupportedException(assign,
-                            'field() requires a type annotation')
-                    # Infer type from value
-                    annotation = self._create_name_ast(self.typeof(node).name, node)
-                elif isinstance(assign, ast.AnnAssign) and assign.simple == 1:
-                    annotation = assign.annotation
-                else:
-                    msg = ('only simple assignments and reads allowed for '
-                            'dataclass fields')
-                    raise UnsupportedException(assign, msg)
+                if assign.simple != 1:
+                    raise UnsupportedException(assign,
+                        'only simple assignments allowed for dataclass fields')
+                annotation = assign.annotation
 
                 # Add type info for self in this context, can retrieve the correct type from __init__.self
                 prefix = self.module.type_prefix.split('.') if self.module.type_prefix else []
@@ -1604,8 +1616,8 @@ class Analyzer(ast.NodeVisitor):
                 if self.current_class.frozen:
                     self.current_class.node.body.append(function_def)
 
+                default = default_factory = None
                 if assign.value != None:
-                    field_obj = self.current_class.fields[node.id]
                     if (isinstance(assign.value, ast.Call)
                             and isinstance(assign.value.func, ast.Name)
                             and assign.value.func.id == 'field'):
@@ -1619,15 +1631,19 @@ class Analyzer(ast.NodeVisitor):
                         if factory is None:
                             raise UnsupportedException(assign,
                                 'field() without default_factory not supported')
+                        if not isinstance(factory, ast.Name):
+                            raise UnsupportedException(assign,
+                                'default_factory that is not a name')
                         # Use None as sentinel default
-                        field_obj.result = ast.Constant(None,
+                        default = ast.Constant(None,
                             lineno=node.lineno, col_offset=0)
-                        field_obj.default_factory = factory.id
-                    elif not isinstance(assign.value, (ast.Constant, ast.Attribute)):
+                        default_factory = factory.id
+                    elif not self._is_dataclass_default(assign.value):
                         raise UnsupportedException(assign, 'Illegal default value for datafield creation')
                     else:
-                        # Temporarily set value, because it will be used as default
-                        field_obj.result = assign.value
+                        default = assign.value
+                self.current_class.dataclass_fields[node.id] = DataclassField(
+                    self.current_class, annotation, default, default_factory)
                 return
             elif self.current_class.superclass.name == "IntEnum":
                 # Node is an enum member. Basically a static field that returns an instance of the enum instead
@@ -1652,6 +1668,12 @@ class Analyzer(ast.NodeVisitor):
                     return
                 
                 assign = node._parent
+                if (self.current_class.dataclass and isinstance(assign, ast.Assign)
+                        and isinstance(assign.value, ast.Call)
+                        and isinstance(assign.value.func, ast.Name)
+                        and assign.value.func.id == 'field'):
+                    raise UnsupportedException(assign,
+                        'field() requires a type annotation')
                 if (isinstance(assign, ast.AnnAssign) and assign.simple == 1 and
                         assign.value is None and
                         self.types.is_class_var(tuple(self.current_class.full_name),
