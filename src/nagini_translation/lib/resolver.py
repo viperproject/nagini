@@ -14,6 +14,7 @@ from nagini_translation.lib.constants import (
     BUILTINS,
     BYTES_TYPE,
     BYTEARRAY_TYPE,
+    DICT_LIKE_TYPES,
     DICT_TYPE,
     ELLIPSIS_TYPE,
     FLOAT_TYPE,
@@ -853,18 +854,29 @@ def _case_subscript_type(value_type: PythonType, module: PythonModule,
     if value_type.name == TUPLE_TYPE:
         if isinstance(node.slice, ast.Slice):
             raise UnsupportedException(node, 'tuple slicing')
-        args = value_type.type_args
-        index = None
         if (isinstance(node.slice, ast.UnaryOp) and
                 isinstance(node.slice.op, ast.USub) and
                 isNum(node.slice.operand)):
-            index = -node.slice.operand.value
+            return _item_type(value_type, -node.slice.operand.value, module, node)
         elif isNum(node.slice):
-            index = node.slice.value
-        if index is not None and -len(args) <= index < len(args):
-            return args[index]
+            return _item_type(value_type, node.slice.value, module, node)
     elif isinstance(node.slice, ast.Slice):
         return value_type
+    return _element_type(value_type, module, node)
+
+
+def get_item_type(value_type: PythonType, index: int, module: PythonModule,
+                  node: ast.AST) -> PythonType:
+    """The type of the element at ``index`` of a value of type ``value_type``."""
+    return _per_case([value_type], lambda value: _item_type(value, index, module, node))
+
+
+def _item_type(value_type: PythonType, index: int, module: PythonModule,
+               node: ast.AST) -> PythonType:
+    if value_type.name == TUPLE_TYPE:
+        args = value_type.type_args
+        if -len(args) <= index < len(args):
+            return args[index]
     return _element_type(value_type, module, node)
 
 
@@ -890,7 +902,7 @@ def _element_type(value_type: PythonType, module: PythonModule,
         return _type_arg(value_type, 0, node)
     elif value_type.name == SET_TYPE:
         return _type_arg(value_type, 0, node)
-    elif value_type.name in (DICT_TYPE, 'defaultdict', 'ExpiringDict'):
+    elif value_type.name in DICT_LIKE_TYPES:
         # FIXME: This is very unfortunate, but right now we cannot handle this
         # generically, so we have to hard code these two cases for the moment.
         return _type_arg(value_type, 1, node)
@@ -925,7 +937,7 @@ def get_iteration_type(value_type: PythonType, module: PythonModule,
     def iteration_type(value_type: PythonType) -> PythonType:
         if isinstance(value_type, TypeVar):
             return iteration_type(value_type.bound)
-        if value_type.name in (DICT_TYPE, 'defaultdict', 'ExpiringDict'):
+        if value_type.name in DICT_LIKE_TYPES:
             # FIXME: This is very unfortunate, but right now we cannot handle this
             # generically, so we have to hard code these two cases for the moment.
             return _type_arg(value_type, 0, node)

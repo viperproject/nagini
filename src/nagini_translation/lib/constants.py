@@ -336,6 +336,8 @@ TUPLE_TYPE = 'tuple'
 
 DICT_TYPE = 'dict'
 
+DICT_LIKE_TYPES = (DICT_TYPE, 'defaultdict', 'ExpiringDict')
+
 SET_TYPE = 'set'
 
 STRING_TYPE = 'str'

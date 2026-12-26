@@ -12,6 +12,7 @@ from nagini_translation.lib.constants import (
     BOOL_TYPE,
     BYTES_TYPE,
     COMBINED_NAME_ACCESSOR,
+    DICT_LIKE_TYPES,
     DICT_TYPE,
     BYTEARRAY_TYPE,
     IGNORED_IMPORTS,
@@ -64,7 +65,7 @@ from nagini_translation.lib.util import (
     pprint,
     UnsupportedException,
 )
-from nagini_translation.lib.resolver import get_iteration_type, operator_method
+from nagini_translation.lib.resolver import get_item_type, get_iteration_type, operator_method
 from nagini_translation.translators.abstract import Context
 from nagini_translation.translators.common import CommonTranslator
 from nagini_translation.lib.errors import rules
@@ -1585,6 +1586,10 @@ class StatementTranslator(CommonTranslator):
                          ctx: Context) -> Tuple[List[Stmt], List[Expr]]:
         position = self.to_position(node, ctx)
         info = self.no_info(ctx)
+        for case in rhs_type.case_types():
+            # Its elements are read by index, which is not what iterating over these gives.
+            if case.python_class.name in DICT_LIKE_TYPES:
+                raise UnsupportedException(node, 'unpacking a value of type {}'.format(case.python_class.name))
 
         no_after_starred = 0
         next = 0
@@ -1617,10 +1622,8 @@ class StatementTranslator(CommonTranslator):
             elem = self.get_function_call(rhs_type, '__getitem__',
                                           [rhs, index_lit], [rhs_type, None],
                                           node, ctx)
-            if rhs_type.name == TUPLE_TYPE and rhs_type.exact_length:
-                elem_type = rhs_type.type_args[rhs_index]
-            else:
-                elem_type = rhs_type.type_args[0]
+            elem = self.to_ref(elem, ctx)
+            elem_type = get_item_type(rhs_type, rhs_index, ctx.module, node)
             elem_temp = ctx.current_function.create_variable(
                 'tuple_elem', elem_type, self.translator)
             stmt_result.append(self.viper.LocalVarAssign(elem_temp.ref(),
