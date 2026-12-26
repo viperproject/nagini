@@ -18,7 +18,7 @@ from mypy.plugin import MethodContext, Plugin
 from mypy.subtypes import is_subtype
 from mypy.type_visitor import TypeQuery
 from mypy.typeops import get_type_vars
-from mypy.typevars import fill_typevars_with_any
+from mypy.typevars import fill_typevars, fill_typevars_with_any
 from nagini_translation.lib import config, phases
 from nagini_translation.lib.constants import IGNORED_IMPORTS, LITERALS, NATIVE_MODULES
 from nagini_translation.mypy_patches.visitor import TraverserVisitor
@@ -371,6 +371,11 @@ class TypeVisitor(TraverserVisitor):
     def visit_class_def(self, node: mypy.nodes.ClassDef):
         if node.info is not mypy.nodes.CLASSDEF_NO_INFO:
             self.class_infos[tuple(self.prefix + [node.name])] = node.info
+            if 'dataclass' in node.info.metadata and '__init__' not in node.info.names:
+                # mypy makes no __init__ for a dataclass without fields.
+                init = (*self.prefix, node.name, '__init__')
+                self.all_types[init] = mypy.types.NoneType()
+                self.all_types[(*init, 'self')] = fill_typevars(node.info)
         oldprefix = self.prefix
         self.prefix = self.prefix + [node.name]
         super().visit_class_def(node)

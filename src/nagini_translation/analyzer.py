@@ -875,6 +875,10 @@ class Analyzer(ast.NodeVisitor):
         # Parse fields, add implicit args and post conditions
         args.append(self._create_arg_ast(node, 'self', None))
         fields = self.current_class.all_dataclass_fields
+        inherited = self.current_class.get_method('__init__')
+        if not fields and inherited is not None and len(inherited.args) > 1:
+            # mypy checks constructor calls against the inherited one.
+            raise UnsupportedException(node, 'dataclass without fields whose superclass has an __init__ with arguments')
         for name, declared in fields.items():
             field = self.current_class.get_field(name)
             if field is None:
