@@ -145,11 +145,11 @@ function dict___getitem__(self: Ref, key: Ref) : Ref
     ensures issubtype(typeof(result), dict_arg(typeof(self), 1))
     ensures result == self.dict_acc[key]
 
-function dict_get(self: Ref, key: Ref) : Ref
+function dict_get(self: Ref, key: Ref, default_: Ref) : Ref
     decreases _
     requires issubtype(typeof(self), dict(dict_arg(typeof(self), 0), dict_arg(typeof(self), 1)))
     requires acc(self.dict_acc, wildcard)
-    ensures result == (dict___contains__(self, key) ? dict___getitem__(self,key) : null)
+    ensures result == (dict___contains__(self, key) ? dict___getitem__(self,key) : default_)
 
 method dict___setitem__(self: Ref, key: Ref, item: Ref) returns ()
     requires issubtype(typeof(self), dict(dict_arg(typeof(self), 0), dict_arg(typeof(self), 1)))

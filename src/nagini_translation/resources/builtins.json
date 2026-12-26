@@ -258,7 +258,7 @@
             "type": "object"
         },
         "get": {
-            "args": ["dict", "object"],
+            "args": ["dict", "object", "object"],
             "type": 1
         },
         "__bool__": {
