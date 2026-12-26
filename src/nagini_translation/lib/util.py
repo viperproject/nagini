@@ -177,7 +177,8 @@ class ConsistencyException(Exception):
 
 class AssignCollector(ast.NodeVisitor):
     """
-    Collects all assignment targets within a given (partial) AST.
+    Collects all assignment targets within a given (partial) AST, except the
+    wildcard, which is no variable.
     """
     def __init__(self):
         self.assigned_vars = {}
@@ -196,7 +197,7 @@ class AssignCollector(ast.NodeVisitor):
                 self._track_assign(element)
         elif isinstance(target, ast.Starred):
             self._track_assign(target.value)
-        elif isinstance(target, ast.Name):
+        elif isinstance(target, ast.Name) and target.id != '_':
             self.assigned_vars[target.id] = target
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
