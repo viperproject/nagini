@@ -1887,12 +1887,9 @@ class CallTranslator(CommonTranslator):
         Translates a call to the cls parameter in a class method.
         """
         target_class = ctx.actual_function.cls
-        args = []
-        arg_stmts = []
-        for arg in node.args:
-            arg_stmt, arg_val = self.translate_expr(arg, ctx)
-            arg_stmts += arg_stmt
-            args.append(arg_val)
+        arg_stmts, args, _ = self.translate_args(
+            target_class.get_method('__init__'), node.args, node.keywords, node, ctx,
+            implicit_receiver=True)
         res_var = ctx.current_function.create_variable(target_class.name +
                                                        '_res',
                                                        target_class,
