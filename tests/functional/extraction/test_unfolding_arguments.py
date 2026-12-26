@@ -40,3 +40,26 @@ class Box:
 def boxed(x: Node) -> Box:
     Requires(tree(x))
     return Box(v=Unfolding(tree(x), x.key))
+
+
+def in_builtin_calls(x: Node) -> int:
+    Requires(Acc(tree(x), 1/2))
+    Ensures(Acc(tree(x), 1/2))
+    ks = list(range(Unfolding(Acc(tree(x), 1/4), x.key)))
+    js = [k for k in Unfolding(Acc(tree(x), 1/4), ks)]
+    return len(ks) + len(js)
+
+
+def compared(x: Node, k: int) -> bool:
+    Requires(Acc(tree(x), 1/2))
+    Ensures(Acc(tree(x), 1/2))
+    Ensures(Result() == (k == Unfolding(Acc(tree(x), 1/4), x.key)))
+    return k == Unfolding(Acc(tree(x), 1/4), x.key)
+
+
+def receivers(x: Node, xs: List[int], b: Box) -> int:
+    Requires(tree(x) and Acc(list_pred(xs)) and Acc(b.v))
+    Requires(Unfolding(tree(x), 0 <= x.key and x.key < len(xs)))
+    Unfolding(tree(x), xs).append(3)
+    xs[Unfolding(tree(x), x.key)] += 3
+    return Unfolding(tree(x), b).v

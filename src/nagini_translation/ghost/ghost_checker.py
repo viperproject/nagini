@@ -940,10 +940,7 @@ class GhostChecker(ast.NodeVisitor):
                 # Empty object init
                 if self.is_ghost(called_func) or self.in_ghost_ctx or is_receiver_ghost:
                     return self._check_ghost_func(call)
-                call.is_ghost = False
-                call.contains_ghost = self._args_contain_ghost(call)
-                call.is_pure = True
-                return False, None
+                return self._check_unresolved_call(call, False)
             # Constructor calls return an instance of the class, not the result
             # of __init__, so we remember the ghost information of the class here.
             is_class_ghost = self.is_ghost(called_func)
@@ -986,9 +983,6 @@ class GhostChecker(ast.NodeVisitor):
                 and params:
             # class function: ignore self argument
             params.popitem(last=False)
-        # Arguments which are passed to a variadic parameter must all be regular,
-        # which is already guaranteed by the check of the function definition.
-        has_variadic_params = len(called_func.special_args) > 0
 
         # Get actual arguments
         args: list[ast.expr | bool] = []
@@ -1008,15 +1002,11 @@ class GhostChecker(ast.NodeVisitor):
             else:
                 args.append(arg)
 
-        if len(args) > len(params) and not has_variadic_params:
-            # More arguments than parameters can only happen for calls which
-            # Nagini rejects later on; nothing to check here.
-            args = args[:len(params)]
-
         # Check positional arguments
         for index, arg in enumerate(args):
             if index >= len(params):
-                # Argument is passed to a variadic parameter, which is always regular.
+                # Argument is passed to a variadic parameter, which is always regular,
+                # or to a builtin like list, which Nagini declares without one.
                 if self.is_ghost(arg):
                     raise InvalidProgramException(call, 'invalid.ghost.call')
                 continue
@@ -1072,12 +1062,13 @@ class GhostChecker(ast.NodeVisitor):
     @staticmethod
     def _args_contain_ghost(call: ast.Call) -> bool:
         """
-        Whether a regular argument of the call contains ghost code, e.g. the
-        predicate of an Unfolding around a regular value, which the extractor
-        must then erase inside the call.
+        Whether a regular argument or the receiver of the call contains ghost
+        code, e.g. the predicate of an Unfolding around a regular value, which
+        the extractor must then erase inside the call.
         """
+        receiver = [call.func.value] if isinstance(call.func, ast.Attribute) else []
         return any(getattr(arg, 'contains_ghost', False)
-                   for arg in list(call.args) + [kw.value for kw in call.keywords])
+                   for arg in receiver + call.args + [kw.value for kw in call.keywords])
 
     def _check_thread_call(self, call: ast.Call) -> Tuple[bool, return_info_t]:
         """
@@ -1298,6 +1289,8 @@ class GhostChecker(ast.NodeVisitor):
             is_gen_ghost = self.is_ghost(gen)
             target.contains_ghost = is_gen_ghost
             element_var.is_ghost = is_gen_ghost
+            expr.generators[0].is_ghost = is_gen_ghost
+            self.set_contains_ghost(expr.generators[0], is_gen_ghost, gen)
             if isinstance(expr, ast.DictComp):
                 is_elt_ghost = self.is_ghost(expr.key) or self.is_ghost(expr.value)
                 items = [expr.key, expr.value, gen]
@@ -1329,8 +1322,8 @@ class GhostChecker(ast.NodeVisitor):
             items = []
             res = False
         elif isinstance(expr, ast.Attribute):
-            items = []
-            res = self.resolve_target_ghost(expr)
+            items = [expr.value] if isinstance(expr.value, ast.Call) else []
+            res = any([self.is_ghost(e) for e in items]) or self.resolve_target_ghost(expr)
         elif isinstance(expr, ast.Subscript):
             name = self.get_subscript_name(expr)
             if name in ["Union", "Tuple"] and isinstance(expr.slice, ast.Tuple):

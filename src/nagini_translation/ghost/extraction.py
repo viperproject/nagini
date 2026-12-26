@@ -15,6 +15,9 @@ from nagini_translation.ghost.ghost_checker import (
 )
 from nagini_translation.lib.util import get_func_name
 
+SHARED_NODES = (ast.expr_context, ast.boolop, ast.operator, ast.unaryop, ast.cmpop)
+
+
 class ProgramExtractor:
     """
     Walks through the Python AST and removes all ghost elements.
@@ -177,10 +180,12 @@ class ProgramExtractor:
 
     def _is_extractable(self, node: object) -> bool:
         """
-        Returns whether the given node carries ghost information. Nodes like
-        operators or expression contexts do not and are copied unchanged.
+        Returns whether the given node carries ghost information. Operators and
+        expression contexts do not and are copied unchanged: the parser shares
+        one node of each kind, which may be marked for another expression.
         """
-        return isinstance(node, ast.AST) and hasattr(node, 'is_ghost')
+        return (isinstance(node, ast.AST) and not isinstance(node, SHARED_NODES)
+                and hasattr(node, 'is_ghost'))
     
     def extract_ClassDef(self, node: ast.ClassDef) -> ast.AST:
         new_body = self._extract_body(node.body, ast.Pass())
@@ -321,8 +326,7 @@ class ProgramExtractor:
     def extract_AugAssign(self, node: ast.AugAssign) -> ast.AST:
         new_value = self.extract(node.value)
         assert new_value is not None, "Value was ghost when statement is regular"
-        return ast.AugAssign(node.target, node.op, new_value)
-
+        return ast.AugAssign(self.extract(node.target), node.op, new_value)
 
     def extract_Expr(self, node: ast.Expr) -> ast.AST:
         new_expr = self.extract(node.value)
@@ -348,7 +352,10 @@ class ProgramExtractor:
                 new_kw = ast.keyword(kw.arg, new_kw_val)
                 new_keywords.append(new_kw)
 
-        return ast.Call(node.func, new_args, new_keywords)
+        func = node.func
+        if isinstance(func, ast.Attribute) and self._is_extractable(func.value):
+            func = ast.Attribute(self.extract(func.value) or func.value, func.attr, func.ctx)
+        return ast.Call(func, new_args, new_keywords)
     
     def _extract_body(self, body: List[ast.stmt], if_empty: Optional[ast.AST] = None) -> List[ast.stmt]:
         new_body: List[ast.stmt] = []
