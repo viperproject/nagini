@@ -401,9 +401,10 @@ class GhostChecker(ast.NodeVisitor):
         if self.has_mixed_elems(node.targets):
             raise InvalidProgramException(node, 'invalid.ghost.delete')
         for target in node.targets:
-            if isinstance(target, ast.Subscript) and self.is_ghost(target) and not self.is_ghost(target.value):
+            if isinstance(target, ast.Subscript) and self.is_ghost(target):
                 raise InvalidProgramException(
                     node, 'invalid.ghost.delete',
+                    "The elements of a ghost collection may only be read." if self.is_ghost(target.value) else
                     "An element of a regular collection cannot be deleted by a ghost index.")
         if self.in_ghost_ctx:
             for target in node.targets:
