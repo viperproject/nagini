@@ -297,6 +297,7 @@ LEGAL_MAGIC_METHODS = {
 
     '__getitem__',
     '__setitem__',
+    '__delitem__',
     '__contains__',
 
     '__iadd__',

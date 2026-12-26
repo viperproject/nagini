@@ -292,8 +292,8 @@ INVALID_PROGRAM_MESSAGES = {
         'this magic method is not among the ones Nagini supports (the '
         'comparison, arithmetic, reflected and in-place operator methods, '
         '__init__, __post_init__, __enter__/__exit__, __str__/__repr__/'
-        '__format__, __len__, __bool__, __hash__, __getitem__, __setitem__ '
-        'and __contains__).',
+        '__format__, __len__, __bool__, __hash__, __getitem__, __setitem__, '
+        '__delitem__ and __contains__).',
     'generic.constructor.without.type':
         'the type arguments of this collection literal or constructor call '
         'cannot be inferred from its context.',
