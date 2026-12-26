@@ -563,6 +563,10 @@
 },
 "str": {
     "functions": {
+        "__char__": {
+            "args": ["__prim__int"],
+            "type": "str"
+        },
         "__len__": {
             "args": ["str"],
             "type": "__prim__int"

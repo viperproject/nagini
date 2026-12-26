@@ -672,6 +672,9 @@ class ExpressionTranslator(CommonTranslator):
         arg_types = [None, None]
         str_type = ctx.module.global_module.classes[STRING_TYPE]
         func_name = '__create__'
+        if length == 1:
+            # The same object as this character of any other string.
+            func_name, args, arg_types = '__char__', elements, [None]
         call = self.get_function_call(str_type, func_name, args, arg_types,
                                       node, ctx)
         return call

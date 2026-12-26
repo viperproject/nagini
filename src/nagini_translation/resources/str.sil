@@ -30,6 +30,7 @@ function str___char__(code: Int): Ref
     decreases _
     ensures typeof(result) == str()
     ensures str___val__(result) == Seq(code)
+    ensures object___eq__(result, str___create__(1, Seq(code)))
 
 // The characters of the string.
 function str___sil_seq__(self: Ref): Seq[Ref]
