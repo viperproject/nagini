@@ -188,12 +188,9 @@ class ProgramTranslator(CommonTranslator):
             if root.is_final:
                 # Compute the field value
                 ctx.current_function = DefinitionScope(field.value)
+                stmt, value = self.translate_expr(field.value, ctx)
                 if cls.enum:
-                    stmt, value = self.translate_expr(field.value, ctx, self.viper.Int)
-                    value = self.viper.FuncApp(cls.name + '__box__', [value], position,
-                                               info, self.viper.Ref)
-                else:
-                    stmt, value = self.translate_expr(field.value, ctx)
+                    value = self.translate_enum_cons(cls, value, position, ctx)
                 ctx.current_function = None
                 if stmt:
                     raise InvalidProgramException('purity.violated', field.node)

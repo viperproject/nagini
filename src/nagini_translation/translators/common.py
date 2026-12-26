@@ -882,6 +882,15 @@ class CommonTranslator(AbstractTranslator, metaclass=ABCMeta):
             fix=fix_receiver)
         return stmts + case_stmts, result
 
+    def translate_enum_cons(self, enum: PythonClass, value: Expr,
+                            pos: Position, ctx: Context) -> Expr:
+        """
+        The member of the given enum with the given value.
+        """
+        value = self.to_type(value, self.viper.Int, ctx)
+        return self.viper.FuncApp(enum.sil_name + '__box__', [value], pos,
+                                  self.no_info(ctx), self.viper.Ref)
+
     def split_operands(self, operands: List[Tuple[str, Expr, PythonType]],
                        translate: Callable[[List[Expr], List[PythonType]], StmtsAndExpr],
                        defined: Callable[..., bool], node: ast.AST, ctx: Context,

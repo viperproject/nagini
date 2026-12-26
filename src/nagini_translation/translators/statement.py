@@ -1541,6 +1541,8 @@ class StatementTranslator(CommonTranslator):
             if target.is_final:
                 if lhs not in target.writes:
                     raise UnsupportedException(lhs, "Internal error: Variable may have been incorrectly tagged as final.")
+                if target.cls and target.cls.enum:
+                    rhs = self.translate_enum_cons(target.cls, rhs, position, ctx)
                 # For final variables, we assume that the function representing the
                 # variable is equal to the RHS of the assignment. For pure values,
                 # this will do nothing, since the postcondition will already say the same;
