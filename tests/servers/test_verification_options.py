@@ -201,6 +201,26 @@ def test_members_of_a_finished_run(service, tmp_path):
     assert result.members == {"quick": "passed", "wrong": "failed"}
 
 
+def test_members_leave_out_the_methods_a_selection_only_calls(service, tmp_path):
+    path = _write(tmp_path, "members_callee.py",
+                  "from nagini_contracts.contracts import *\n\n"
+                  "def helper(x: int) -> int:\n"
+                  "    Ensures(Result() > x + 5)\n"
+                  "    return x + 1\n\n"
+                  "def shaky(x: int) -> int:\n"
+                  "    Requires(10 // x > 0)\n"
+                  "    return x\n\n"
+                  "def user(x: int) -> int:\n"
+                  "    Requires(0 < x and x < 10)\n"
+                  "    return helper(x) + shaky(x)\n")
+    assert service.verify(path).members == {"helper": "failed", "shaky": "failed",
+                                            "user": "passed"}
+    # Of the methods user calls only the contracts are checked: helper's body is
+    # not, shaky's precondition is not well-formed.
+    assert service.verify(path, selected=["user"]).members == {"shaky": "failed",
+                                                               "user": "passed"}
+
+
 def test_timeout_says_how_far_each_member_got(service, tmp_path):
     path = _write(tmp_path, "members_cut.py", _UNFINISHED_SRC)
     cut = ["--timeout=15", "--disableCaching"]

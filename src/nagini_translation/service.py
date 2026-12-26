@@ -40,7 +40,7 @@ from nagini_translation.lib import config, phases
 from nagini_translation.lib.errors import error_manager
 
 from nagini_translation.lib.jvmaccess import JVM
-from nagini_translation.lib.program_nodes import PythonClass
+from nagini_translation.lib.program_nodes import PythonClass, PythonMethod
 from nagini_translation.lib.typeinfo import TypeException
 from nagini_translation.lib.util import (
     ConsistencyException,
@@ -316,6 +316,11 @@ def _members(module):
             continue
         for group in (cls.methods, cls.functions, cls.static_methods, cls.predicates):
             yield from group.values()
+        for prop in cls.fields.values():
+            if isinstance(prop, PythonMethod):    # a property's getter
+                yield prop
+                if prop.setter:
+                    yield prop.setter
 
 
 def _enclosing_member(error, modules):
@@ -1359,7 +1364,9 @@ class VerificationService:
 
     def _member_outcomes(self, entities, modules, prog) -> dict:
         """Python member -> its MEMBER_* outcome, for the program's own members
-        the backend verifies: those of `prog` with a body, and any it reported."""
+        the backend verifies. One whose body it does not check (one without a
+        body, or a contract-only method) counts only when the check of its
+        contract failed or is in flight."""
         failure_cls = self.jvm.viper.silver.verifier.Failure
         bodied = set()
         for group in (prog.methods(), prog.functions(), prog.predicates()):
@@ -1370,7 +1377,7 @@ class VerificationService:
         for module in modules or ():
             for m in _members(module):
                 sil = m.sil_name
-                if getattr(m, 'interface', False) or (sil not in bodied and sil not in entities):
+                if getattr(m, 'interface', False):
                     continue
                 if sil not in entities:
                     outcome = MEMBER_NOT_STARTED
@@ -1379,6 +1386,9 @@ class VerificationService:
                 else:
                     outcome = (MEMBER_FAILED if isinstance(entities[sil], failure_cls)
                                else MEMBER_PASSED)
+                if ((m.contract_only or sil not in bodied)
+                        and outcome in (MEMBER_PASSED, MEMBER_NOT_STARTED)):
+                    continue
                 name = _python_name(m)
                 out[name] = min(out.get(name, outcome), outcome, key=MEMBER_OUTCOMES.index)
         return out
