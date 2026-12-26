@@ -484,13 +484,13 @@ class CallTranslator(CommonTranslator):
     def _translate_default_factory(self, arg, node: ast.AST,
                                    ctx: Context) -> Tuple[List, Expr, PythonType]:
         """Translates a default_factory for a dataclass field argument."""
-        if arg.default_factory == 'list':
-            list_class = ctx.module.global_module.classes[LIST_TYPE]
-            res_var = ctx.current_function.create_variable('list',
-                                                           list_class,
+        if arg.default_factory in (LIST_TYPE, DICT_TYPE, SET_TYPE):
+            factory_class = ctx.module.global_module.classes[arg.default_factory]
+            res_var = ctx.current_function.create_variable(arg.default_factory,
+                                                           factory_class,
                                                            self.translator)
             targets = [res_var.ref()]
-            constr_call = self.get_method_call(list_class, '__init__', [],
+            constr_call = self.get_method_call(factory_class, '__init__', [],
                                                [], targets, node, ctx)
             stmts = list(constr_call)
             position = self.to_position(node, ctx)

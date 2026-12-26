@@ -1644,6 +1644,9 @@ class Analyzer(ast.NodeVisitor):
                         if not isinstance(factory, ast.Name):
                             raise UnsupportedException(assign,
                                 'default_factory that is not a name')
+                        if resolves_to_builtin(factory, self.types) is False:
+                            raise UnsupportedException(assign,
+                                'default_factory that is not a builtin class')
                         # Use None as sentinel default
                         default = ast.Constant(None,
                             lineno=node.lineno, col_offset=0)
