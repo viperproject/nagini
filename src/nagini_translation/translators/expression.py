@@ -1230,7 +1230,7 @@ class ExpressionTranslator(CommonTranslator):
             if isinstance(field, PythonGlobalVar):
                 field_func = self.translate_static_field_access(field, receiver,
                                                                 node, ctx)
-                return [], field_func
+                return stmt, field_func
             if isinstance(field, PythonMethod):
                 # This is a reference to a property, so we translate it to a call of
                 # the property getter function.
