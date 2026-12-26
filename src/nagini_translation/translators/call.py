@@ -182,11 +182,34 @@ class CallTranslator(CommonTranslator):
                                         [None], node, ctx)
         return stmt, id_val
 
+    def _str_call(self, arg_type: PythonType, arg: Expr, node: ast.Call,
+                  ctx: Context) -> StmtsAndExpr:
+        """
+        The text of a value: a str itself, that of its class's own ``__str__``,
+        a new string of the decimal digits of an int whose class has none, or
+        else that of ``object``.
+        """
+        if arg_type.splits():
+            return self._split_receiver(
+                arg_type, '__str__', None, [arg],
+                lambda case_type, args: self._str_call(case_type, args[0], node, ctx),
+                node, ctx)
+        classes = ctx.module.global_module.classes
+        str_class = classes[STRING_TYPE]
+        if arg_type.issubtype(str_class):
+            return [], arg
+        if (arg_type.try_box().issubtype(classes[INT_TYPE]) and
+                arg_type.get_func_or_method('__str__').cls is classes[OBJECT_TYPE]):
+            decimal = self.get_function_call(arg_type, '__decimal__', [arg], [None], node, ctx)
+            return [], self.get_function_call(str_class, '__copy__',
+                                              [decimal, self.get_fresh_int_lit(ctx)],
+                                              [None, None], node, ctx)
+        return self.get_func_or_method_call(arg_type, '__str__', [arg], [None], node, ctx)
+
     def _translate_str(self, node: ast.Call, ctx: Context) -> StmtsAndExpr:
         stmt, target = self.translate_expr(node.args[0], ctx)
         arg_type = self.get_type(node.args[0], ctx)
-        str_stmt, str_val = self.get_func_or_method_call(arg_type, '__str__', [target],
-                                                         [None], node, ctx)
+        str_stmt, str_val = self._str_call(arg_type, target, node, ctx)
         return stmt + str_stmt, str_val
 
 

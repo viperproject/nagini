@@ -6,16 +6,25 @@
  */
 
 
+// Whether str() and repr() of the object always give the same: not if it has
+// contents that can change or is of a class that can define them.
+function object___has_fixed_str__(self: Ref): Bool
+    decreases _
+{
+    self == null || typeof(self) == int() || typeof(self) == bool() || typeof(self) == float() ||
+    issubtype(typeof(self), str()) || issubtype(typeof(self), bytes())
+}
+
 method object___str__(self: Ref) returns (res: Ref)
     ensures issubtype(typeof(res), str())
-    ensures str___val__(res) == object___str_val__(self)
+    ensures object___has_fixed_str__(self) ==> str___val__(res) == object___str_val__(self)
 
 function object___str_val__(self: Ref): Seq[Int]
     decreases _
 
 method object___repr__(self: Ref) returns (res: Ref)
     ensures issubtype(typeof(res), str())
-    ensures str___val__(res) == object___repr_val__(self)
+    ensures object___has_fixed_str__(self) ==> str___val__(res) == object___repr_val__(self)
 
 function object___repr_val__(self: Ref): Seq[Int]
     decreases _

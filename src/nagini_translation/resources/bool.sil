@@ -231,6 +231,26 @@ function int___bool__(self: Ref) : Bool
     ensures self == null ==> !result
     ensures self != null ==> result == (int___unbox__(self) != 0)
 
+// The code points of the decimal digits of a non-negative number.
+function __int_digits(val: Int): Seq[Int]
+    decreases _
+    requires val >= 0
+    ensures |result| > 0
+{
+    val < 10 ? Seq(48 + val) : __int_digits(val \ 10) ++ Seq(48 + val % 10)
+}
+
+// The text of an int without a __str__ of its own. Of a value of another subclass of int than bool nothing is known.
+function int___decimal__(self: Ref): Ref
+    decreases _
+    requires issubtype(typeof(self), int())
+    ensures typeof(result) == str()
+    ensures typeof(self) == int() ==>
+        (let digits == (int___unbox__(self) < 0 ? Seq(45) /* - */ ++ __int_digits(-int___unbox__(self)) : __int_digits(int___unbox__(self))) in
+            str___val__(result) == digits && object___eq__(result, str___create__(|digits|, digits)))
+    ensures typeof(self) == bool() ==> str___val__(result) ==
+        (int___unbox__(self) != 0 ? Seq(84, 114, 117, 101) /* True */ : Seq(70, 97, 108, 115, 101) /* False */)
+
 function __int_bit_length8(val: Int): Int
     decreases _
     requires 0 <= val && val < 256

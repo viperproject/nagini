@@ -21,11 +21,13 @@
     "methods": {
         "__str__": {
             "args": ["object"],
-            "type": "str"
+            "type": "str",
+            "MustTerminate": true
         },
         "__repr__": {
             "args": ["object"],
-            "type": "str"
+            "type": "str",
+            "MustTerminate": true
         }
     }
 },
@@ -283,6 +285,10 @@
 },
 "int": {
     "functions": {
+        "__decimal__": {
+            "args": ["int"],
+            "type": "str"
+        },
         "__bool__": {
             "args": ["int"],
             "type": "__prim__bool"
@@ -565,6 +571,10 @@
     "functions": {
         "__char__": {
             "args": ["__prim__int"],
+            "type": "str"
+        },
+        "__copy__": {
+            "args": ["str", "__prim__int"],
             "type": "str"
         },
         "__len__": {

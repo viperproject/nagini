@@ -24,6 +24,15 @@ function str___create__(len: Int, value: Seq[Int]) : Ref
 	ensures str___val__(result) == value
 	ensures typeof(result) == str()
 
+// A string equal to the given one, whose identity is only known to be that of
+// the copy with the same ctr.
+function str___copy__(self: Ref, ctr: Int): Ref
+    decreases _
+    requires issubtype(typeof(self), str())
+    ensures typeof(result) == typeof(self)
+    ensures str___val__(result) == str___val__(self)
+    ensures object___eq__(result, self)
+
 // The string of length one with the given character: equal characters are one
 // object, which CPython guarantees only below 256.
 function str___char__(code: Int): Ref
