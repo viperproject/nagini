@@ -288,6 +288,19 @@ def test_pop_result() -> None:
     assert entries.pop().item == 2
 
 
+def test_repeat_int_first(n: int) -> None:
+    Requires(n > 0)
+    xs = n * [7, 8]
+    assert len(xs) == 2 * n
+    assert xs[1] == 8
+    assert len(n * 'ab') == 2 * n
+    assert len(n * b'ab') == 2 * n
+    n *= 3
+    assert len((n - 3 * n) * [1]) == 0
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert xs[0] == 8
+
+
 def test_unpack_list(xs: List[int]) -> None:
     Requires(Acc(list_pred(xs)) and len(xs) == 2)
     a, b = list(xs)

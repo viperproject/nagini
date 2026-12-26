@@ -24,7 +24,6 @@ from nagini_translation.lib.constants import (
     METHOD_ID_DOMAIN,
     OBJECT_TYPE,
     LEFT_OPERATOR_FUNCTIONS,
-    RIGHT_OPERATOR_FUNCTIONS,
     PRIMITIVE_INT_TYPE,
     PRIMITIVE_PERM_TYPE,
     SET_TYPE,
@@ -1361,9 +1360,9 @@ class ExpressionTranslator(CommonTranslator):
         if selected is None:
             # Neither operand models this operator (e.g. '%'-formatting on str).
             raise UnsupportedException(node, self._binop_error(node, left_type, right_type))
-        _, reflected = selected
+        method, reflected = selected
         if reflected:
-            func_name = RIGHT_OPERATOR_FUNCTIONS[type(node.op)]
+            func_name = method.name
             receiver, args, arg_types = right_type, [right, left], [right_type, left_type]
         else:
             func_name = LEFT_OPERATOR_FUNCTIONS[type(node.op)]

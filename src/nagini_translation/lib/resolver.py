@@ -702,7 +702,8 @@ def operator_method(op: ast.operator, left_type: PythonType,
     The special method a binary operator ``op`` on operands of types
     ``left_type`` and ``right_type`` calls, and whether it is the right
     operand's reflected one: the reflected one first if the right operand's
-    class is a subclass of the left one's that overrides it.
+    class is a subclass of the left one's that overrides it. That of a builtin
+    sequence for ``*`` is its ``__mul__``, which does the same.
     """
     left_name = LEFT_OPERATOR_FUNCTIONS[type(op)]
     if left_type == right_type or isinstance(right_type, TypeVar):
@@ -720,6 +721,10 @@ def operator_method(op: ast.operator, left_type: PythonType,
         return left_func, False
     if right_func:
         return right_func, True
+    if isinstance(op, ast.Mult) and right_type.name in (LIST_TYPE, STRING_TYPE, BYTES_TYPE):
+        repeat = right_type.get_compatible_func_or_method(left_name, [right_type, left_type])
+        if repeat:
+            return repeat, True
     return None
 
 
