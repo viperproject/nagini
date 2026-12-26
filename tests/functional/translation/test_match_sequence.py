@@ -7,7 +7,7 @@ from typing import List
 
 def match_sequence(x: List[int]) -> int:
 
-    match x:  #:: ExpectedOutput(unsupported:sequence patterns not yet supported)
+    match x:  #:: ExpectedOutput(unsupported:sequence patterns on type 'list[int]')
         case [a, b]:
             return a + b
         case _:

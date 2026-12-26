@@ -333,6 +333,17 @@ class TypeVisitor(TraverserVisitor):
                 self.set_type(self.prefix + [node.name], name_type,
                               node.line, self.col(node))
 
+    def visit_as_pattern(self, node: mypy.patterns.AsPattern):
+        name = node.name
+        if name is not None and name not in self.type_map and name.node.type is not None:
+            # mypy infers the variable at the first of the patterns that bind it, and
+            # records no type for its name in the others.
+            self.set_type(self.prefix + [name.name], name.node.type, name.line, self.col(name))
+            if node.pattern is not None:
+                self.visit(node.pattern)
+        else:
+            super().visit_as_pattern(node)
+
     def visit_star_expr(self, node: mypy.nodes.StarExpr):
         self.visit(node.expr)
 

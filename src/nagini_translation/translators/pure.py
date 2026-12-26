@@ -22,6 +22,7 @@ from nagini_translation.lib.util import (
     get_func_name,
     InvalidProgramException,
     isStr,
+    match_pattern_names,
     UnsupportedException,
 )
 from nagini_translation.translators.abstract import Context
@@ -112,26 +113,24 @@ class BinOpWrapper:
 
 class MatchPatternExpr:
     """
-    Sentinel stored in AssignWrapper.expr for deferred match-pattern condition evaluation.
-    Resolved in _translate_wrapper_expr by calling _translate_match_pattern_cond.
+    Stands in AssignWrapper.expr for whether the subject of a match statement matches
+    a pattern.
     """
-    def __init__(self, subj_sil_name: str, pattern: ast.AST, subj_type,
-                 match_node: ast.Match, guard=None, guard_aliases=None):
+    def __init__(self, subj_sil_name: str, pattern: ast.AST, subj_type: PythonType,
+                 match_node: ast.Match):
         self.subj_sil_name = subj_sil_name
         self.pattern = pattern
         self.subj_type = subj_type
         self.match_node = match_node
-        self.guard = guard
-        self.guard_aliases = guard_aliases or {}
 
 
-class SubjectVarRef:
+class MatchBindingExpr:
     """
-    Sentinel stored in AssignWrapper.expr that resolves to the match subject variable.
-    Used to encode capture-variable assignments in pure match translation.
+    Stands in AssignWrapper.expr for the value a pattern binds ``name`` to.
     """
-    def __init__(self, subj_sil_name: str):
-        self.subj_sil_name = subj_sil_name
+    def __init__(self, matched: MatchPatternExpr, name: str):
+        self.matched = matched
+        self.name = name
 
 
 Wrapper = Union[AssignWrapper, ReturnWrapper, UnfoldWrapper, AssertWrapper]
@@ -229,8 +228,8 @@ class PureTranslator(CommonTranslator):
                              ctx: Context) -> List[Wrapper]:
         """
         Translates a match statement to a list of wrappers for the pure translator.
-        Each case becomes an AssignWrapper holding a MatchPatternExpr condition,
-        followed by capture AssignWrappers and body wrappers.
+        Each case becomes an AssignWrapper for whether its pattern matches, one for
+        each name it binds and one for its guard, followed by those of its body.
         """
         subject_type = self.get_type(node.subject, ctx)
         bool_class = ctx.module.global_module.classes[PRIMITIVE_BOOL_TYPE]
@@ -243,59 +242,27 @@ class PureTranslator(CommonTranslator):
         prev_conds = list(conds)
 
         for case in node.cases:
-            guard_aliases = {}
-            if case.guard is not None:
-                for name in self._collect_match_guard_capture_names(case.pattern):
-                    guard_aliases[name] = subj_var.sil_name
-
+            matched = MatchPatternExpr(subj_var.sil_name, case.pattern, subject_type, node)
             case_var = ctx.current_function.create_variable(
                 'match_case', bool_class, self.translator)
-            case_expr = MatchPatternExpr(
-                subj_var.sil_name, case.pattern, subject_type, node,
-                guard=case.guard, guard_aliases=guard_aliases)
-            case_wrapper = AssignWrapper(case_var.sil_name, prev_conds, case_expr, node)
-            result.append(case_wrapper)
-
+            result.append(AssignWrapper(case_var.sil_name, prev_conds, matched, node))
             case_conds = prev_conds + [CondWrapper(case_var.sil_name, node)]
-            for cap_name, cap_expr in self._collect_pure_match_captures(
-                    case.pattern, subj_var.sil_name, node):
-                cap_wrapper = AssignWrapper(cap_name, case_conds, cap_expr, node,
-                                            user_var=True)
-                result.append(cap_wrapper)
+            for name in match_pattern_names(case.pattern):
+                result.append(AssignWrapper(name, case_conds, MatchBindingExpr(matched, name),
+                                            node, user_var=True))
 
-            body_wrappers = flatten([self.translate_pure(case_conds, stmt, ctx)
-                                     for stmt in case.body])
-            result.extend(body_wrappers)
+            if case.guard is not None:
+                # False where the pattern does not match, see _translate_assign_wrapper.
+                case_var = ctx.current_function.create_variable(
+                    'match_guard', bool_class, self.translator)
+                result.append(AssignWrapper(case_var.sil_name, case_conds, case.guard, node))
+                case_conds = prev_conds + [CondWrapper(case_var.sil_name, node)]
 
+            result.extend(flatten([self.translate_pure(case_conds, stmt, ctx)
+                                   for stmt in case.body]))
             prev_conds = prev_conds + [NotWrapper(case_var.sil_name, node)]
 
         return result
-
-    def _collect_pure_match_captures(self, pattern: ast.AST, subj_sil_name: str,
-                                     node: ast.Match):
-        """Yield (python_name, SubjectVarRef) for each variable bound by pattern."""
-        if isinstance(pattern, ast.MatchAs):
-            if pattern.name is not None:
-                yield pattern.name, SubjectVarRef(subj_sil_name)
-            if pattern.pattern is not None:
-                yield from self._collect_pure_match_captures(
-                    pattern.pattern, subj_sil_name, node)
-        if isinstance(pattern, ast.MatchClass):
-            if pattern.patterns or pattern.kwd_patterns:
-                raise UnsupportedException(
-                    pattern, 'class patterns with parameters not yet supported')
-
-    def _collect_match_guard_capture_names(self, pattern: ast.AST):
-        """Yield names that a guard expression might reference from the pattern."""
-        if isinstance(pattern, ast.MatchAs):
-            if pattern.name is not None:
-                yield pattern.name
-            if pattern.pattern is not None:
-                yield from self._collect_match_guard_capture_names(pattern.pattern)
-        if isinstance(pattern, ast.MatchClass):
-            if pattern.patterns or pattern.kwd_patterns:
-                raise UnsupportedException(
-                    pattern, 'class patterns with parameters not yet supported')
 
     def _translate_return_wrapper(self, wrapper: Wrapper, previous: Expr,
                                   function: PythonMethod,
@@ -478,32 +445,21 @@ class PureTranslator(CommonTranslator):
                 val = self.viper.Mul(var, val, position, info)
             else:
                 raise UnsupportedException(wrapper.node)
-        elif isinstance(wrapper.expr, SubjectVarRef):
-            return ctx.var_aliases[wrapper.expr.subj_sil_name].ref()
+        elif isinstance(wrapper.expr, MatchBindingExpr):
+            matched = wrapper.expr.matched
+            bindings = self.config.stmt_translator.match_pattern_bindings(
+                matched.pattern, ctx.var_aliases[matched.subj_sil_name].ref(),
+                matched.subj_type, matched.match_node, ctx)
+            return dict(bindings)[wrapper.expr.name]
         elif isinstance(wrapper.expr, MatchPatternExpr):
-            mpe = wrapper.expr
-            subj_ref = ctx.var_aliases[mpe.subj_sil_name].ref()
-            stmt_translator = self.config.stmt_translator
-            stmts, val = stmt_translator._translate_match_pattern_cond(
-                mpe.pattern, subj_ref, mpe.subj_type, mpe.match_node, ctx)
-            if stmts:
-                raise InvalidProgramException(mpe.match_node, 'purity.violated')
-            if mpe.guard is not None:
-                with ctx.aliases_context():
-                    for cap_name, sil_name in mpe.guard_aliases.items():
-                        ctx.set_alias(cap_name, ctx.var_aliases[sil_name], None)
-                    guard_stmts, guard_expr = self.translate_expr(
-                        mpe.guard, ctx, target_type=self.viper.Bool)
-                if guard_stmts:
-                    raise InvalidProgramException(mpe.match_node, 'purity.violated')
-                guard_pos = self.to_position(mpe.guard, ctx)
-                val = self.viper.And(val, guard_expr, guard_pos, info)
-            return val
+            matched = wrapper.expr
+            stmt, val = self.config.stmt_translator.translate_match_pattern_cond(
+                matched.pattern, ctx.var_aliases[matched.subj_sil_name].ref(),
+                matched.subj_type, matched.match_node.subject, matched.match_node, ctx)
         else:
             stmt, val = self.translate_expr(wrapper.expr, ctx)
         if stmt:
-            raise InvalidProgramException(wrapper.expr,
-                                          'purity.violated')
+            raise InvalidProgramException(wrapper.node, 'purity.violated')
         return val
 
     def _translate_wrapper(self, wrapper: Wrapper, previous: Expr,

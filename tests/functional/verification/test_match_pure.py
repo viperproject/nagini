@@ -4,6 +4,8 @@ This Source Code Form is subject to the terms of the Mozilla Public
 License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
+from typing import Tuple
+
 from nagini_contracts.contracts import *
 
 
@@ -290,3 +292,75 @@ def pure_match_capture_undefined_after(x: int) -> int:
     return y
 
 
+# --- Guards: evaluated on the names the pattern binds, which stay bound ---
+
+@Pure
+def pure_match_guard_false_binds(x: int) -> int:
+    Requires(x == 2)
+    Ensures(Result() == 2)
+    y = 0
+    match x:
+        case y if y > 3:
+            return 7
+        case _:
+            return y
+
+
+@Pure
+def pure_match_guard_false_binds_wrong(x: int) -> int:
+    Requires(x == 2)
+    #:: ExpectedOutput(postcondition.violated:assertion.false)
+    Ensures(Result() == 0)
+    y = 0
+    match x:
+        case y if y > 3:
+            return 7
+        case _:
+            return y
+
+
+# --- Tuple patterns ---
+
+@Pure
+def pure_match_tuple(a: int, b: int) -> int:
+    Ensures(Implies(a == 0 and b == 0, Result() == 1))
+    Ensures(Implies(a == 0 and b != 0, Result() == b))
+    Ensures(Implies(a == 1 and b > 3, Result() == b + 1))
+    Ensures(Implies(a == 1 and b <= 3, Result() == 9))
+    match a, b:
+        case 0, 0:
+            return 1
+        case 0, c:
+            return c
+        case 1, c if c > 3:
+            return c + 1
+        case _, _:
+            return 9
+
+
+@Pure
+def pure_match_tuple_wrong(t: Tuple[int, int]) -> int:
+    #:: ExpectedOutput(postcondition.violated:assertion.false)
+    Ensures(Implies(t[0] == 0, Result() == 1))
+    match t:
+        case 0, 0:
+            return 1
+        case _, _:
+            return 9
+
+
+class Cell:
+    def __init__(self, value: int) -> None:
+        self.value = value
+        Ensures(Acc(self.value) and self.value == value)
+
+
+@Pure
+def pure_match_class_attribute(c: Cell) -> int:
+    Requires(Acc(c.value))
+    Ensures(Result() == (c.value if c.value > 3 else 0))
+    match c:
+        case Cell(value=v) if v > 3:
+            return v
+        case _:
+            return 0

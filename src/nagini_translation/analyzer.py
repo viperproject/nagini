@@ -81,6 +81,7 @@ from nagini_translation.lib.util import (
     is_type_checking,
     is_type_checking_block,
     isStr,
+    match_pattern_names,
     set_positions,
     span,
     TYPE_CHECKING_USE,
@@ -1137,38 +1138,12 @@ class Analyzer(ast.NodeVisitor):
     def visit_Match(self, node: ast.Match) -> None:
         if self.current_function:
             for case in node.cases:
-                for name in self._collect_match_pattern_names(case.pattern):
+                for name in match_pattern_names(case.pattern):
                     fake = ast.Name(name, ast.Store(),
                                     lineno=node.lineno, col_offset=node.col_offset)
                     fake._parent = node
                     self.visit(fake, node)
         self.visit_default(node)
-
-    def _collect_match_pattern_names(self, pattern):
-        """Yield all variable names (strings) bound by a pattern."""
-        if pattern is None:
-            return
-        if isinstance(pattern, ast.MatchAs):
-            if pattern.name is not None:
-                yield pattern.name
-            if pattern.pattern is not None:
-                yield from self._collect_match_pattern_names(pattern.pattern)
-        elif isinstance(pattern, ast.MatchStar):
-            if pattern.name is not None:
-                yield pattern.name
-        elif isinstance(pattern, ast.MatchMapping):
-            for p in pattern.patterns:
-                yield from self._collect_match_pattern_names(p)
-            if pattern.rest is not None:
-                yield pattern.rest
-        elif isinstance(pattern, ast.MatchSequence):
-            for p in pattern.patterns:
-                yield from self._collect_match_pattern_names(p)
-        elif isinstance(pattern, ast.MatchClass):
-            for p in pattern.patterns:
-                yield from self._collect_match_pattern_names(p)
-            for p in pattern.kwd_patterns:
-                yield from self._collect_match_pattern_names(p)
 
     def _defines_type(self, node: Union[ast.Assign, ast.AnnAssign]) -> bool:
         """

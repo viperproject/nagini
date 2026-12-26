@@ -509,6 +509,15 @@ def _scope_names(scope: ast.AST) -> Tuple[FrozenSet[str], FrozenSet[str]]:
     return scope._scope_names
 
 
+def match_pattern_names(pattern: ast.AST) -> Iterable[str]:
+    """The names a pattern of a match statement binds."""
+    for node in ast.walk(pattern):
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name is not None:
+            yield node.name
+        elif isinstance(node, ast.MatchMapping) and node.rest is not None:
+            yield node.rest
+
+
 def binds_locally(name: ast.Name) -> bool:
     """
     Whether ``name`` refers to a variable of a function, lambda or

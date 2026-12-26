@@ -58,6 +58,7 @@ from nagini_translation.lib.util import (
     get_body_indices,
     get_exit_frames,
     InvalidProgramException,
+    match_pattern_names,
     is_get_ghost_output,
     is_type_checking_block,
     isEllipsis,
@@ -1177,51 +1178,52 @@ class StatementTranslator(CommonTranslator):
         subj_defined = self.set_var_defined(subj_var, pos, info)
 
         # Build nested if-else from right to left.
-        nested = self.translate_block([], pos, info)
+        nested = []
 
         for case in reversed(node.cases):
-            cond_stmts, cond_expr = self._translate_match_pattern_cond(
-                case.pattern, subj_var.ref(), subject_type, node, ctx)
+            cond_stmts, cond_expr = self.translate_match_pattern_cond(
+                case.pattern, subj_var.ref(), subject_type, node.subject, node, ctx)
             if cond_stmts:
                 raise InvalidProgramException(node, 'purity.violated')
-
-            if case.guard is not None:
-                # Temporarily alias pattern-bound names to the subject variable so the
-                # guard can reference them without requiring a definedness proof yet.
-                aliases = self._collect_guard_aliases(case.pattern, subj_var)
-                with ctx.aliases_context():
-                    for name, var in aliases.items():
-                        ctx.set_alias(name, var, None)
-                    guard_stmts, guard_expr = self.translate_expr(
-                        case.guard, ctx, target_type=self.viper.Bool)
-                if guard_stmts:
-                    raise InvalidProgramException(node, 'purity.violated')
-                guard_pos = self.to_position(case.guard, ctx)
-                cond_expr = self.viper.And(cond_expr, guard_expr, guard_pos, info)
-
-            assign_stmts = self._translate_match_pattern_assignments(
-                case.pattern, subj_var.ref(), subject_type, node, ctx)
-            define_stmts = self._translate_match_pattern_defines(case.pattern, node, ctx)
             body_stmts = flatten([self.translate_stmt(s, ctx) for s in case.body])
+            else_block = self.translate_block(nested, pos, info)
 
-            then_block = self.translate_block(
-                assign_stmts + define_stmts + body_stmts, pos, info)
-            nested = self.viper.If(cond_expr, then_block, nested, pos, info)
+            if case.guard is None:
+                bind_stmts = self._translate_match_bindings(
+                    case.pattern, subj_var.ref(), subject_type, None, node, ctx)
+                then_block = self.translate_block(bind_stmts + body_stmts, pos, info)
+                nested = [self.viper.If(cond_expr, then_block, else_block, pos, info)]
+                continue
 
-        return subj_stmts + [subj_assign, subj_defined, nested]
+            # A guard is evaluated after its pattern has bound its names, which stay
+            # bound if it is false. A single branch on both keeps the number of paths
+            # linear in the number of cases.
+            bool_type = ctx.module.global_module.classes[PRIMITIVE_BOOL_TYPE]
+            matched = ctx.current_function.create_variable(
+                'match_case', bool_type, self.translator)
+            bind_stmts = self._translate_match_bindings(
+                case.pattern, subj_var.ref(), subject_type, matched.ref(), node, ctx)
+            guard_stmts, guard_expr = self.translate_expr(
+                case.guard, ctx, target_type=self.viper.Bool)
+            if guard_stmts:
+                raise InvalidProgramException(node, 'purity.violated')
+            py_cond = self._pattern_py_cond(case.pattern, node.subject)
+            if py_cond is None:
+                py_cond = case.guard
+            else:
+                py_cond = ast.copy_location(
+                    ast.BoolOp(ast.And(), [py_cond, case.guard]), case.guard)
+            taken = self.viper.And(matched.ref(), guard_expr,
+                                   self.to_position(py_cond, ctx), info)
+            then_block = self.translate_block(body_stmts, pos, info)
+            nested = [self.viper.LocalVarAssign(matched.ref(), cond_expr, pos, info),
+                      *bind_stmts,
+                      self.viper.If(taken, then_block, else_block, pos, info)]
 
-    def _collect_guard_aliases(self, pattern: ast.AST, subj_var: 'PythonVar') -> dict:
-        """Return {name: var} mapping pattern-bound names to the subject for guard evaluation."""
-        aliases = {}
-        if isinstance(pattern, ast.MatchAs):
-            if pattern.name is not None:
-                aliases[pattern.name] = subj_var
-            if pattern.pattern is not None:
-                aliases.update(self._collect_guard_aliases(pattern.pattern, subj_var))
-        return aliases
+        return subj_stmts + [subj_assign, subj_defined] + nested
 
-    def _pattern_py_cond(self, pattern: ast.AST, node: ast.Match) -> Optional[ast.AST]:
-        """Return a Python AST node representing the branch condition for a match pattern.
+    def _pattern_py_cond(self, pattern: ast.AST, subject: ast.expr) -> Optional[ast.AST]:
+        """Return a Python AST node representing the condition for ``subject`` to match a pattern.
 
         Used to attach Python-level condition info to Viper branch expressions so that
         verification errors can report meaningful branch conditions (e.g. ``x is True``).
@@ -1230,57 +1232,74 @@ class StatementTranslator(CommonTranslator):
         if isinstance(pattern, ast.MatchAs):
             if pattern.pattern is None:
                 return None
-            return self._pattern_py_cond(pattern.pattern, node)
+            return self._pattern_py_cond(pattern.pattern, subject)
         if isinstance(pattern, ast.MatchSingleton):
             if pattern.value is None or isinstance(pattern.value, bool):
                 return ast.Compare(
-                    left=node.subject, ops=[ast.Is()],
+                    left=subject, ops=[ast.Is()],
                     comparators=[ast.Constant(value=pattern.value)],
-                    lineno=node.subject.lineno, col_offset=node.subject.col_offset,
+                    lineno=subject.lineno, col_offset=subject.col_offset,
                     end_lineno=pattern.end_lineno, end_col_offset=pattern.end_col_offset)
             return None
         if isinstance(pattern, ast.MatchValue):
             return ast.Compare(
-                left=node.subject, ops=[ast.Eq()],
+                left=subject, ops=[ast.Eq()],
                 comparators=[pattern.value],
-                lineno=node.subject.lineno, col_offset=node.subject.col_offset,
+                lineno=subject.lineno, col_offset=subject.col_offset,
                 end_lineno=pattern.value.end_lineno, end_col_offset=pattern.value.end_col_offset)
         if isinstance(pattern, ast.MatchClass):
             return ast.Call(
                 func=ast.Name(id='isinstance', ctx=ast.Load(),
-                              lineno=node.subject.lineno, col_offset=node.subject.col_offset),
-                args=[node.subject, pattern.cls],
+                              lineno=subject.lineno, col_offset=subject.col_offset),
+                args=[subject, pattern.cls],
                 keywords=[],
-                lineno=node.subject.lineno, col_offset=node.subject.col_offset,
+                lineno=subject.lineno, col_offset=subject.col_offset,
                 end_lineno=pattern.end_lineno, end_col_offset=pattern.end_col_offset)
-        if isinstance(pattern, ast.MatchOr):
-            sub_conds = [self._pattern_py_cond(p, node) for p in pattern.patterns]
+        if isinstance(pattern, (ast.MatchOr, ast.MatchSequence)):
+            if isinstance(pattern, ast.MatchOr):
+                op, subjects = ast.Or(), [subject] * len(pattern.patterns)
+            else:
+                op = ast.And()
+                subjects = [self._subject_element(subject, i) for i in range(len(pattern.patterns))]
+            sub_conds = [self._pattern_py_cond(p, s) for p, s in zip(pattern.patterns, subjects)]
             sub_conds = [c for c in sub_conds if c is not None]
             if not sub_conds:
                 return None
             if len(sub_conds) == 1:
                 return sub_conds[0]
             return ast.BoolOp(
-                op=ast.Or(), values=sub_conds,
+                op=op, values=sub_conds,
                 lineno=pattern.lineno, col_offset=pattern.col_offset,
                 end_lineno=pattern.end_lineno, end_col_offset=pattern.end_col_offset)
         return None
 
-    def _translate_match_pattern_cond(self, pattern: ast.AST, subj: 'Expr',
-                                      subj_type: 'PythonType', node: ast.Match,
-                                      ctx: 'Context') -> 'StmtsAndExpr':
+    def _subject_element(self, subject: ast.expr, index: int) -> ast.expr:
+        """The Python expression denoting an element of the tuple ``subject``."""
+        if (isinstance(subject, ast.Tuple) and index < len(subject.elts) and
+                not any(isinstance(e, ast.Starred) for e in subject.elts)):
+            return subject.elts[index]
+        return ast.copy_location(
+            ast.Subscript(subject, ast.Constant(index), ast.Load()), subject)
+
+    def translate_match_pattern_cond(self, pattern: ast.AST, subj: 'Expr',
+                                     subj_type: 'PythonType', subject: ast.expr,
+                                     node: ast.Match, ctx: 'Context') -> 'StmtsAndExpr':
+        """
+        The condition for the value ``subj``, of type ``subj_type`` and denoted by the
+        Python expression ``subject``, to match the pattern.
+        """
         pos = self.to_position(node, ctx)
         info = self.no_info(ctx)
 
         if isinstance(pattern, ast.MatchAs):
             if pattern.pattern is None:
                 return [], self.viper.TrueLit(pos, info)
-            return self._translate_match_pattern_cond(
-                pattern.pattern, subj, subj_type, node, ctx)
+            return self.translate_match_pattern_cond(
+                pattern.pattern, subj, subj_type, subject, node, ctx)
 
         if isinstance(pattern, ast.MatchSingleton):
             if pattern.value is None:
-                py_cond = self._pattern_py_cond(pattern, node)
+                py_cond = self._pattern_py_cond(pattern, subject)
                 cond_pos = self.to_position(py_cond, ctx)
                 return [], self.viper.EqCmp(subj, self.viper.NullLit(pos, info), cond_pos, info)
             if pattern.value is True or pattern.value is False:
@@ -1292,7 +1311,7 @@ class StatementTranslator(CommonTranslator):
                 isinstance_cond = self.type_check(subj, bool_class, pos, ctx, inhale_exhale=False)
                 unboxed = self.get_function_call(bool_class, '__unbox__', [subj], [bool_class], node, ctx)
                 val_cond = unboxed if pattern.value is True else self.viper.Not(unboxed, pos, info)
-                py_cond = self._pattern_py_cond(pattern, node)
+                py_cond = self._pattern_py_cond(pattern, subject)
                 cond_pos = self.to_position(py_cond, ctx)
                 return [], self.viper.And(isinstance_cond, val_cond, cond_pos, info)
             raise UnsupportedException(pattern, 'unsupported singleton pattern value')
@@ -1300,7 +1319,7 @@ class StatementTranslator(CommonTranslator):
         if isinstance(pattern, ast.MatchValue):
             val_stmts, val_expr = self.translate_expr(pattern.value, ctx)
             val_type = self.get_type(pattern.value, ctx)
-            py_cond = self._pattern_py_cond(pattern, node)
+            py_cond = self._pattern_py_cond(pattern, subject)
             cond_pos = self.to_position(py_cond, ctx)
             eq_expr = self.get_function_call(
                 subj_type, '__eq__', [subj, val_expr], [subj_type, val_type], py_cond, ctx,
@@ -1308,123 +1327,151 @@ class StatementTranslator(CommonTranslator):
             return val_stmts, self.to_bool(eq_expr, ctx, node)
 
         if isinstance(pattern, ast.MatchClass):
-            if pattern.patterns:
-                raise UnsupportedException(pattern, 'positional class patterns not yet supported')
-            target = self.get_target(pattern.cls, ctx)
-            if not isinstance(target, PythonType):
-                raise InvalidProgramException(node, 'invalid.match.class.pattern')
-            py_cond = self._pattern_py_cond(pattern, node)
+            target = self._match_class(pattern, node, ctx)
+            py_cond = self._pattern_py_cond(pattern, subject)
             cond_pos = self.to_position(py_cond, ctx)
-            isinstance_cond = self.type_check(subj, target, cond_pos, ctx, inhale_exhale=False)
-            if not pattern.kwd_attrs:
-                return [], isinstance_cond
-            stmts = []
-            cond = isinstance_cond
-            for attr_name, kwd_pattern in zip(pattern.kwd_attrs, pattern.kwd_patterns):
-                field = target.get_field(attr_name)
-                if field is None:
-                    raise InvalidProgramException(node, 'invalid.match.class.pattern')
-                field = field.actual_field
-                attr_expr = self.viper.FieldAccess(subj, field.sil_field, pos, info)
-                attr_type = field.type
-                sub_stmts, sub_cond = self._translate_match_pattern_cond(
-                    kwd_pattern, attr_expr, attr_type, node, ctx)
-                stmts.extend(sub_stmts)
-                cond = self.viper.And(cond, sub_cond, cond_pos, info)
-            return stmts, cond
+            cond = self.type_check(subj, target, cond_pos, ctx, inhale_exhale=False)
+            return self._translate_sub_pattern_conds(
+                pattern, cond, subj, subj_type, subject, cond_pos, node, ctx)
+
+        if isinstance(pattern, ast.MatchSequence):
+            # The type of the subject has the length of the pattern.
+            py_cond = self._pattern_py_cond(pattern, subject)
+            cond_pos = self.to_position(py_cond, ctx) if py_cond is not None else pos
+            return self._translate_sub_pattern_conds(
+                pattern, self.viper.TrueLit(pos, info), subj, subj_type, subject, cond_pos,
+                node, ctx)
 
         if isinstance(pattern, ast.MatchOr):
             stmts = []
             conds = []
             for sub_pat in pattern.patterns:
-                sub_stmts, sub_cond = self._translate_match_pattern_cond(
-                    sub_pat, subj, subj_type, node, ctx)
+                sub_stmts, sub_cond = self.translate_match_pattern_cond(
+                    sub_pat, subj, subj_type, subject, node, ctx)
                 stmts.extend(sub_stmts)
                 conds.append(sub_cond)
-            py_cond = self._pattern_py_cond(pattern, node)
+            py_cond = self._pattern_py_cond(pattern, subject)
             cond_pos = self.to_position(py_cond, ctx) if py_cond is not None else pos
             result = conds[0]
             for i, c in enumerate(conds[1:], 1):
                 result = self.viper.Or(result, c, cond_pos if i == len(conds) - 1 else pos, info)
             return stmts, result
 
-        if isinstance(pattern, ast.MatchSequence):
-            raise UnsupportedException(pattern, 'sequence patterns not yet supported')
-
         if isinstance(pattern, ast.MatchMapping):
             raise UnsupportedException(pattern, 'mapping patterns not yet supported')
 
         raise UnsupportedException(pattern)
 
+    def _translate_sub_pattern_conds(self, pattern: ast.AST, cond: 'Expr', subj: 'Expr',
+                                     subj_type: 'PythonType', subject: ast.expr,
+                                     cond_pos: 'Position', node: ast.Match,
+                                     ctx: 'Context') -> 'StmtsAndExpr':
+        """``cond`` and the conditions of the patterns inside a class or sequence pattern."""
+        info = self.no_info(ctx)
+        stmts = []
+        for sub_pattern, value, type, expr in self._match_sub_patterns(
+                pattern, subj, subj_type, subject, node, ctx):
+            sub_stmts, sub_cond = self.translate_match_pattern_cond(
+                sub_pattern, value, type, expr, node, ctx)
+            stmts.extend(sub_stmts)
+            cond = self.viper.And(cond, sub_cond, cond_pos, info)
+        return stmts, cond
+
+    def _match_class(self, pattern: ast.MatchClass, node: ast.Match,
+                     ctx: 'Context') -> 'PythonType':
+        if pattern.patterns:
+            raise UnsupportedException(pattern, 'positional class patterns not yet supported')
+        target = self.get_target(pattern.cls, ctx)
+        if not isinstance(target, PythonType):
+            raise InvalidProgramException(node, 'invalid.match.class.pattern')
+        return target
+
+    def _match_sub_patterns(
+            self, pattern: ast.AST, subj: 'Expr', subj_type: 'PythonType', subject: ast.expr,
+            node: ast.Match, ctx: 'Context'
+    ) -> List[Tuple[ast.AST, 'Expr', 'PythonType', ast.expr]]:
+        """
+        The patterns inside a class or sequence pattern, each with the part of the subject
+        it is matched against, the type of that part, and the Python expression denoting it.
+        """
+        pos = self.to_position(node, ctx)
+        info = self.no_info(ctx)
+        result = []
+        if isinstance(pattern, ast.MatchClass):
+            target = self._match_class(pattern, node, ctx)
+            for attr_name, sub_pattern in zip(pattern.kwd_attrs, pattern.kwd_patterns):
+                field = target.get_field(attr_name)
+                if field is None:
+                    raise InvalidProgramException(node, 'invalid.match.class.pattern')
+                field = field.actual_field
+                value = self.viper.FieldAccess(subj, field.sil_field, pos, info)
+                expr = ast.copy_location(ast.Attribute(subject, attr_name, ast.Load()), subject)
+                result.append((sub_pattern, value, field.type, expr))
+            return result
+        if subj_type.name != TUPLE_TYPE or not subj_type.exact_length:
+            raise UnsupportedException(
+                pattern, "sequence patterns on type '{}'".format(type_text(subj_type)))
+        if any(isinstance(p, ast.MatchStar) for p in pattern.patterns):
+            raise UnsupportedException(pattern, 'starred patterns not yet supported')
+        if len(pattern.patterns) != len(subj_type.type_args):
+            raise UnsupportedException(
+                pattern, 'sequence patterns of another length than the tuple')
+        for index, sub_pattern in enumerate(pattern.patterns):
+            value = self.get_function_call(
+                subj_type, '__getitem__', [subj, self.viper.IntLit(index, pos, info)],
+                [subj_type, None], node, ctx)
+            result.append((sub_pattern, value,
+                           get_item_type(subj_type, index, ctx.module, node),
+                           self._subject_element(subject, index)))
+        return result
+
+    def match_pattern_bindings(self, pattern: ast.AST, subj: 'Expr', subj_type: 'PythonType',
+                               node: ast.Match, ctx: 'Context') -> List[Tuple[str, 'Expr']]:
+        """The names a pattern binds, each with the value it is bound to."""
+        if isinstance(pattern, ast.MatchAs):
+            result = [(pattern.name, subj)] if pattern.name is not None else []
+            if pattern.pattern is not None:
+                result += self.match_pattern_bindings(
+                    pattern.pattern, subj, subj_type, node, ctx)
+            return result
+        if isinstance(pattern, (ast.MatchClass, ast.MatchSequence)):
+            return flatten([self.match_pattern_bindings(sub_pattern, value, type, node, ctx)
+                            for sub_pattern, value, type, _ in self._match_sub_patterns(
+                                pattern, subj, subj_type, node.subject, node, ctx)])
+        if any(match_pattern_names(pattern)):
+            raise UnsupportedException(pattern, 'names bound in this pattern')
+        return []
+
+    def _translate_match_bindings(self, pattern: ast.AST, subj: 'Expr',
+                                  subj_type: 'PythonType', matched: Optional['Expr'],
+                                  node: ast.Match, ctx: 'Context') -> List['Stmt']:
+        """
+        Assigns the names bound by a pattern, which are defined afterwards: only if
+        ``matched`` holds, where it is given.
+        """
+        pos = self.to_position(node, ctx)
+        info = self.no_info(ctx)
+        stmts = []
+        for name, value in self.match_pattern_bindings(pattern, subj, subj_type, node, ctx):
+            var = self._get_match_bound_var(name, node, ctx)
+            defined = self.check_var_defined(var, pos, info)
+            if matched is not None:
+                value = self.viper.CondExp(matched, value, var.ref(), pos, info)
+                defined = self.viper.Implies(matched, defined, pos, info)
+            stmts.append(self.viper.LocalVarAssign(var.ref(), value, pos, info))
+            stmts.append(self.viper.Inhale(defined, pos, info))
+        return stmts
+
     def _get_match_bound_var(self, name: str, node: ast.Match,
                              ctx: 'Context') -> 'PythonVar':
+        if name in ctx.var_aliases:
+            return ctx.var_aliases[name]
         var = ctx.current_function.locals.get(name)
         if var is None:
             var = ctx.actual_function.locals.get(name)
         if var is None:
             raise InvalidProgramException(node, 'undefined.var.in.match')
         return var
-
-    def _translate_match_pattern_assignments(self, pattern: ast.AST, subj: 'Expr',
-                                             subj_type: 'PythonType', node: ast.Match,
-                                             ctx: 'Context') -> List['Stmt']:
-        """Variable assignments for pattern bindings, without set_var_defined."""
-        pos = self.to_position(node, ctx)
-        info = self.no_info(ctx)
-        stmts = []
-
-        if isinstance(pattern, ast.MatchAs):
-            if pattern.name is not None:
-                var = self._get_match_bound_var(pattern.name, node, ctx)
-                stmts.append(self.viper.LocalVarAssign(var.ref(), subj, pos, info))
-            if pattern.pattern is not None:
-                stmts.extend(self._translate_match_pattern_assignments(
-                    pattern.pattern, subj, subj_type, node, ctx))
-            return stmts
-
-        if isinstance(pattern, ast.MatchClass):
-            if pattern.patterns:
-                raise UnsupportedException(pattern, 'positional class patterns not yet supported')
-            target = self.get_target(pattern.cls, ctx)
-            if not isinstance(target, PythonType):
-                raise InvalidProgramException(node, 'invalid.match.class.pattern')
-            for attr_name, kwd_pattern in zip(pattern.kwd_attrs, pattern.kwd_patterns):
-                field = target.get_field(attr_name)
-                if field is None:
-                    raise InvalidProgramException(node, 'invalid.match.class.pattern')
-                field = field.actual_field
-                attr_expr = self.viper.FieldAccess(subj, field.sil_field, pos, info)
-                attr_type = field.type
-                stmts.extend(self._translate_match_pattern_assignments(
-                    kwd_pattern, attr_expr, attr_type, node, ctx))
-            return stmts
-
-        return stmts
-
-    def _translate_match_pattern_defines(self, pattern: ast.AST, node: ast.Match,
-                                         ctx: 'Context') -> List['Stmt']:
-        """set_var_defined calls for all names bound by a pattern."""
-        pos = self.to_position(node, ctx)
-        info = self.no_info(ctx)
-        stmts = []
-
-        if isinstance(pattern, ast.MatchAs):
-            if pattern.name is not None:
-                var = self._get_match_bound_var(pattern.name, node, ctx)
-                stmts.append(self.set_var_defined(var, pos, info))
-            if pattern.pattern is not None:
-                stmts.extend(self._translate_match_pattern_defines(
-                    pattern.pattern, node, ctx))
-            return stmts
-
-        if isinstance(pattern, ast.MatchClass):
-            if pattern.patterns:
-                return stmts
-            for kwd_pattern in pattern.kwd_patterns:
-                stmts.extend(self._translate_match_pattern_defines(kwd_pattern, node, ctx))
-            return stmts
-
-        return stmts
 
     def assign_to(self, lhs: ast.AST, rhs: Expr, rhs_index: Optional[int],
                   rhs_end: Optional[Expr], rhs_type: PythonType,

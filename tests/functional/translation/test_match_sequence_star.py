@@ -2,12 +2,12 @@
 # http://creativecommons.org/publicdomain/zero/1.0/
 
 from nagini_contracts.contracts import *
-from typing import List
+from typing import Tuple
 
 
-def match_sequence_star(x: List[int]) -> int:
+def match_sequence_star(x: Tuple[int, int]) -> int:
 
-    match x:  #:: ExpectedOutput(unsupported:sequence patterns not yet supported)
+    match x:  #:: ExpectedOutput(unsupported:starred patterns not yet supported)
         case [head, *tail]:
             return head
         case _:

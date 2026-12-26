@@ -4,6 +4,8 @@ This Source Code Form is subject to the terms of the Mozilla Public
 License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """
+from typing import Optional, Tuple
+
 from nagini_contracts.contracts import *
 
 
@@ -356,3 +358,181 @@ def match_madness_3() -> None:
         case _:
             assert False
     assert res == 7
+
+@Inline
+def inlined_capture(x: int) -> int:
+    match x:
+        case 1:
+            return 5
+        case y:
+            return y
+
+
+def calls_inlined_capture() -> None:
+    assert inlined_capture(3) == 3
+    assert inlined_capture(1) == 5
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert inlined_capture(4) == 3
+
+
+# --- Guards: evaluated on the names the pattern binds, which stay bound ---
+
+def match_guard_false_binds(x: int) -> int:
+    Requires(x == 2)
+    Ensures(Result() == 2)
+    y = 0
+    match x:
+        case y if y > 3:
+            return 7
+        case _:
+            return y
+
+
+def match_guard_false_binds_wrong(x: int) -> int:
+    Requires(x == 2)
+    #:: ExpectedOutput(postcondition.violated:assertion.false)
+    Ensures(Result() == 0)
+    y = 0
+    match x:
+        case y if y > 3:
+            return 7
+        case _:
+            return y
+
+
+def match_guard_not_reached_does_not_bind(x: int) -> int:
+    Requires(x == 2)
+    Ensures(Result() == 5)
+    y = 5
+    match x:
+        case 3 as y if y > 0:
+            return 7
+        case _:
+            return y
+
+
+def match_guard_class_attribute() -> None:
+    y = 0
+    p = Point(10, 4)
+    res = 0
+    match p:
+        case Point(x=y) if y > 3:
+            res = 1
+        case _:
+            res = 2
+    assert res == 1
+
+
+def match_guard_class_attribute_wrong() -> None:
+    y = 0
+    p = Point(10, 4)
+    res = 0
+    match p:
+        case Point(x=y) if y > 3:
+            res = 1
+        case _:
+            res = 2
+    #:: ExpectedOutput(assert.failed:assertion.false)
+    assert res == 2
+
+
+def match_guards_in_order(x: int) -> int:
+    Ensures(Implies(x > 10, Result() == 1))
+    Ensures(Implies(x > 5 and x <= 10, Result() == 2))
+    Ensures(Implies(x <= 5, Result() == 3))
+    match x:
+        case y if y > 10:
+            return 1
+        case y if y > 5:
+            return 2
+        case _:
+            return 3
+
+
+def match_guard_class_twice(x: object) -> int:
+    Ensures(Implies(not isinstance(x, int), Result() == 1))
+    match x:
+        case int() as y if y > 3:
+            return y
+        case int() as y:
+            return 0
+        case _:
+            return 1
+
+
+# --- Tuple patterns ---
+
+def match_tuple(a: int, b: int) -> int:
+    Ensures(Implies(a == 0 and b == 0, Result() == 1))
+    Ensures(Implies(a == 0 and b != 0, Result() == b))
+    Ensures(Implies(a == 1 and b > 3, Result() == b + 1))
+    Ensures(Implies(a == 1 and b <= 3, Result() == 9))
+    Ensures(Implies(a != 0 and a != 1, Result() == 9))
+    match a, b:
+        case 0, 0:
+            return 1
+        case 0, b:
+            return b
+        case 1, c if c > 3:
+            return c + 1
+        case _, _:
+            return 9
+
+
+def match_tuple_wrong(a: int, b: int) -> int:
+    #:: ExpectedOutput(postcondition.violated:assertion.false)
+    Ensures(Implies(a == 0, Result() == 1))
+    match a, b:
+        case 0, 0:
+            return 1
+        case _, _:
+            return 9
+
+
+def match_tuple_guard_wrong(a: int, b: int) -> int:
+    Requires(b == 5)
+    #:: ExpectedOutput(postcondition.violated:assertion.false)
+    Ensures(Implies(a == 1, Result() == 9))
+    c = 0
+    match a, b:
+        case 1, c if c > 3:
+            return c
+        case _:
+            return 9
+
+
+def match_tuple_swap(a: int, b: int) -> Tuple[int, int]:
+    Ensures(Result()[0] == Old(b) and Result()[1] == Old(a))
+    match a, b:
+        case b, a:
+            return a, b
+
+
+def match_tuple_parameter(t: Tuple[int, Tuple[Optional[int], str]]) -> str:
+    Ensures(Implies(t[0] == 3 and t[1][0] is None, Result() == t[1][1]))
+    Ensures(Implies(t[0] != 3, Result() == 'other'))
+    match t:
+        case [3, (None, s)]:
+            return s
+        case (3, (n, _)) if n is not None:
+            return 'some'
+        case _:
+            return 'other'
+
+
+def match_tuple_or(a: int, b: int) -> bool:
+    Ensures(Result() == ((a == 1 or a == 2) and b == 3))
+    match a, b:
+        case 1 | 2, 3:
+            return True
+    return False
+
+
+def match_tuple_capture_undefined_after(a: int, b: int) -> int:
+    match a, b:
+        case 0, c:
+            pass
+        case _:
+            pass
+    #:: ExpectedOutput(expression.undefined:undefined.local.variable)
+    return c
