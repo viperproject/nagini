@@ -28,6 +28,7 @@ import tempfile
 import uuid
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from inspect import getdoc, signature
 from typing import Annotated, List, Optional
 
@@ -79,9 +80,10 @@ _BULK_DEBUG_FIELDS = ('proverEmits', 'preambleAssumptions',
 # sends (2-4% larger than the compact form). Claude Code redirects a result
 # to a file at about 50k chars of that text; 40k keeps a margin below it.
 _RESULT_BUDGET = 40_000
-_STATE_STUB_CHARS = 1_500      # per state projection (store/heap/oldHeaps)
-_QUANTIFIER_BODY_CHARS = 400   # a quantifier body; its triggers stay whole
-_EXCERPT_STUB_CHARS = 6_000    # the failing member's Viper text
+_STORE_STUB_CHARS = 1_500      # the state's variables
+_QUANTIFIER_BODY_CHARS = (400, 150)  # a quantifier body, cut in two steps; its triggers stay whole
+_EXCERPT_CHARS = 20_000        # the failing member's Viper text, first cut
+_EXCERPT_STUB_CHARS = 6_000    # ... second, and the least inspect cuts a text to
 _ASSERTION_STUB_CHARS = 2_000
 _DEBUG_KEEP = 3                # diagnostics that keep a payload when the rest must go
 _DIAGS_KEEP = 10               # diagnostics kept when even that is not enough
@@ -106,43 +108,51 @@ def _drop(dbg: dict, field: str) -> None:
         _mark(dbg, field, 'dropped')
 
 
-def _step_state_stubs(dbg: dict) -> None:
-    state = dbg.get('state')
-    if isinstance(state, dict):
-        for k, v in state.items():
-            state[k] = _truncate(v, _STATE_STUB_CHARS)
-
-
-def _step_quantifier_bodies(dbg: dict) -> None:
+def _cut_quantifier_bodies(dbg: dict, limit: int) -> None:
     for q in dbg.get('quantifiers') or []:
-        q['body'] = _truncate(q.get('body'), _QUANTIFIER_BODY_CHARS)
+        q['body'] = _truncate(q.get('body'), limit)
 
 
-def _step_drop_state(dbg: dict) -> None:
-    _drop(dbg, 'state')
+def _cut_excerpt(dbg: dict, limit: int) -> None:
+    excerpt = dbg.get('viperExcerpt') or {}
+    if 'viper' in excerpt:
+        excerpt['viper'] = _truncate(excerpt['viper'], limit)
+
+
+def _drop_quantified(dbg: dict) -> None:
     excerpt = dbg.get('viperExcerpt') or {}
     if excerpt.get('quantified'):
         _mark(dbg, 'viperExcerpt.quantified', len(excerpt.pop('quantified')))
 
 
-def _step_drop_quantifiers(dbg: dict) -> None:
-    _drop(dbg, 'quantifiers')
+def _drop_old_heaps(dbg: dict) -> None:
+    if (dbg.get('state') or {}).pop('oldHeaps', None) is not None:
+        _mark(dbg, 'state.oldHeaps', 'dropped')
 
 
-def _step_stubs(dbg: dict) -> None:
-    excerpt = dbg.get('viperExcerpt') or {}
-    if 'viper' in excerpt:
-        excerpt['viper'] = _truncate(excerpt['viper'], _EXCERPT_STUB_CHARS)
-    dbg['failedAssertion'] = _truncate(dbg.get('failedAssertion'), _ASSERTION_STUB_CHARS)
+def _cut_store(dbg: dict) -> None:
+    state = dbg.get('state') or {}
+    if 'store' in state:
+        state['store'] = _truncate(state['store'], _STORE_STUB_CHARS)
 
 
-# One payload's shrinking steps, applied in order, each once.
+def _cut_assertion(dbg: dict) -> None:
+    if 'failedAssertion' in dbg:
+        dbg['failedAssertion'] = _truncate(dbg['failedAssertion'], _ASSERTION_STUB_CHARS)
+
+
+# One payload's shrinking steps, applied in order, each once: the quantified
+# facts are the bulk of an oversized payload, the heap the least of it.
 _STEPS = (
-    _step_state_stubs,
-    _step_quantifier_bodies,
-    _step_drop_state,
-    _step_drop_quantifiers,
-    _step_stubs,
+    *(partial(_cut_quantifier_bodies, limit=limit) for limit in _QUANTIFIER_BODY_CHARS),
+    _drop_quantified,
+    partial(_drop, field='quantifiers'),
+    _drop_old_heaps,
+    _cut_store,
+    partial(_cut_excerpt, limit=_EXCERPT_CHARS),
+    partial(_cut_excerpt, limit=_EXCERPT_STUB_CHARS),
+    _cut_assertion,
+    partial(_drop, field='state'),
 )
 
 
@@ -487,8 +497,9 @@ def inspect(recorded_at: str, diagnostic: int = 0,
     symbol S?), `proverEmits` (the SMT session; its last entries are the
     failing query as Z3 received it). A list field returns its `last`
     entries (newest along the path), after keeping only the entries
-    containing `contains` when given; a too-large answer is cut with an
-    `omitted` note, so narrow with `contains` or a smaller `last`. No
+    containing `contains` when given; a text field starts at the first line
+    containing it and is empty if there is none. A too-large answer is cut with
+    an `omitted` note, so narrow with `contains` or a smaller `last`. No
     verification runs.
     """
     if config.plain_diagnostics:
@@ -525,27 +536,41 @@ def inspect(recorded_at: str, diagnostic: int = 0,
             if contains:
                 value = [e for e in value if contains in json.dumps(e, default=str)]
             value = value[-last:]
+        elif isinstance(value, str):
+            totals[name] = len(value)
+            if contains:
+                value = (value[value.rfind('\n', 0, value.index(contains)) + 1:]
+                         if contains in value else '')
         out['fields'][name] = value
 
     def note():
         for name, total in totals.items():
-            shown = len(out['fields'][name])
-            if shown < total:
-                omitted[name] = '%d of %d entries shown (newest)' % (shown, total)
+            value = out['fields'][name]
+            if len(value) < total:
+                omitted[name] = ('%d of %d chars shown' if isinstance(value, str) else
+                                 '%d of %d entries shown (newest)') % (len(value), total)
         if omitted:
             out['omitted'] = omitted
 
-    # Fit the answer: halve the largest list, then cut the largest text.
+    # Fit the answer: split the largest dict into its parts, halve the largest
+    # list, cut the largest text by the excess.
     note()
     while _size(out) > _RESULT_BUDGET:
         name, value = max(out['fields'].items(), key=lambda kv: _size(kv[1]))
-        if isinstance(value, list) and len(value) > 1:
+        if isinstance(value, dict):
+            del out['fields'][name]
+            for k, part in value.items():
+                out['fields']['%s.%s' % (name, k)] = part
+                if isinstance(part, (list, str)):
+                    totals['%s.%s' % (name, k)] = len(part)
+        elif isinstance(value, list) and len(value) > 1:
             out['fields'][name] = value[len(value) // 2:]
         elif isinstance(value, list) and value and isinstance(value[0], str) \
                 and len(value[0]) > _EXCERPT_STUB_CHARS:
             out['fields'][name] = [_truncate(value[0], _EXCERPT_STUB_CHARS)]
         elif isinstance(value, str) and len(value) > _EXCERPT_STUB_CHARS:
-            out['fields'][name] = _truncate(value, _EXCERPT_STUB_CHARS)
+            kept = 1 - (_size(out) - _RESULT_BUDGET) / _size(value)  # the share that fits
+            out['fields'][name] = value[:max(_EXCERPT_STUB_CHARS, int(len(value) * kept) - 1)]
         else:
             break
         note()

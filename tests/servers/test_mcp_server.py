@@ -7,10 +7,13 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 
 import asyncio
+import copy
 import json
 import os
 import sys
 import tempfile
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -397,3 +400,50 @@ def test_plain_tools_hide_the_viper_level_parameters_and_take_them():
         for t in (full, plain):
             assert not any(flag in t.description + str(t.parameters)
                            for flag in ("--timeout", "assertTimeout", "disableCaching"))
+
+
+def test_an_oversized_result_keeps_the_heap_and_the_excerpt():
+    size = mcp_server._RESULT_BUDGET
+    debug = {
+        "failedAssertion": "x@1@01 == y@2@01", "reasonUnknown": "(incomplete quantifiers)",
+        "quantifiers": [{"vars": ["i"], "triggers": [["f(i)"]], "body": "x@1@01 " * size}],
+        "state": {"store": "x -> x@1@01", "heap": ["C(x@1@01) # W"], "oldHeaps": {"old": []}},
+        "viperExcerpt": {"member": "m", "kind": "method", "viper": "v" * 10_000, "quantified": []}}
+
+    def slim(**fields):
+        result = {"success": False, "diagnostics": [{"debug": {**copy.deepcopy(debug), **fields}}]}
+        [diagnostic] = mcp_server._slim_debug(result)["diagnostics"]
+        assert mcp_server._size(result) <= size
+        return diagnostic["debug"]
+
+    slimmed = slim()
+    assert slimmed["state"] == debug["state"]
+    assert slimmed["viperExcerpt"] == debug["viperExcerpt"]
+    [quantifier] = slimmed["quantifiers"]
+    assert quantifier["triggers"] == [["f(i)"]] and len(quantifier["body"]) < 500
+
+    slimmed = slim(viperExcerpt={**debug["viperExcerpt"], "viper": "v" * 2 * size})
+    assert slimmed["state"]["heap"] == debug["state"]["heap"]
+    assert slimmed["viperExcerpt"]["viper"].startswith("v" * 20_000)
+    assert {"quantifiers", "state.oldHeaps"} <= slimmed["omitted"].keys()
+
+
+def test_inspect_fits_large_texts_and_heaps_and_says_what_is_cut(tmp_path, monkeypatch):
+    lines = ["line %d" % i for i in range(20_000)]
+    heap = ["C(x@%d@01) # W" % i for i in range(10_000)]
+    debug = {"viperExcerpt": {"viper": "\n".join(lines)}, "state": {"oldHeaps": {"old": heap}}}
+    (tmp_path / "1").mkdir()
+    (tmp_path / "1" / "result.json").write_text(json.dumps({"diagnostics": [{"debug": debug}]}))
+    monkeypatch.setattr(mcp_server, "_service", SimpleNamespace(record_dir=str(tmp_path)))
+
+    def inspect(field, **kwargs):
+        out = mcp_server.inspect(str(tmp_path / "1"), fields=[field], **kwargs)
+        assert mcp_server._size(out) <= mcp_server._RESULT_BUDGET
+        [(name, value)] = out["fields"].items()
+        assert name in out["omitted"]
+        return value
+
+    assert len(inspect("viperExcerpt.viper")) > mcp_server._EXCERPT_CHARS
+    assert inspect("viperExcerpt.viper", contains="line 15000").startswith("line 15000\n")
+    assert inspect("viperExcerpt.viper", contains="line 99999") == ""
+    assert inspect("state.oldHeaps")[-1] == heap[-1]
