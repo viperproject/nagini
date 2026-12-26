@@ -390,8 +390,8 @@ class CallTranslator(CommonTranslator):
             init_stmts = self._translate_init_call(target, args, node, ctx)
             stmts.extend(init_stmts)
 
-        # If the init method was created implicitly, we have to check for __post_init__ 
-        if target_class.python_class.dataclass and target_class.python_class.implicit_init:
+        # An init method created implicitly, for this class or one it inherits from, calls __post_init__.
+        if target and target.cls.python_class.implicit_init:
             target = target_class.get_method('__post_init__')
             if target:
                 post_init_stmts = self._translate_init_call(target, [res_var.ref()], node, ctx, '__post_init__')

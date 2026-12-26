@@ -905,7 +905,7 @@ class Analyzer(ast.NodeVisitor):
         # Add decorators
         decorator_list: list[ast.expr] = [self._create_name_ast('ContractOnly', node)]
 
-        stmts = postconditions
+        stmts = [self._create_termination_precondition(node)] + postconditions
         function_def = ast.FunctionDef('__init__', ast_arguments, stmts, decorator_list, returns=None, lineno=node.lineno, col_offset=0)
         self.visit(function_def, node)
 
@@ -945,6 +945,12 @@ class Analyzer(ast.NodeVisitor):
         acc_call = ast.Call(self._create_name_ast('Acc', node), [attr], [], 
                             lineno=node.lineno, col_offset=0)
         return ast.Expr(ast.Call(self._create_name_ast('Ensures', node), [acc_call], [], lineno=node.lineno, col_offset=0))
+
+    def _create_termination_precondition(self, node) -> ast.stmt:
+        measure = ast.Constant(1, lineno=node.lineno, col_offset=0)
+        obligation = ast.Call(self._create_name_ast('MustTerminate', node), [measure], [],
+                              lineno=node.lineno, col_offset=0)
+        return ast.Expr(ast.Call(self._create_name_ast('Requires', node), [obligation], [], lineno=node.lineno, col_offset=0))
 
     def _create_name_ast(self, id: str, node) -> ast.Name:
         return ast.Name(id, ast.Load(), lineno=node.lineno, col_offset=0)
