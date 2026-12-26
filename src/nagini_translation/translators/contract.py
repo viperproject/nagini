@@ -952,7 +952,9 @@ class ContractTranslator(CommonTranslator):
 
         ctx.set_alias(arg.arg, var, None)
 
-        body_stmt, body_val = self.translate_expr(lambda_.body, ctx, impure=impure)
+        # An impure body is an assertion.
+        body_stmt, body_val = self.translate_expr(
+            lambda_.body, ctx, target_type=self.viper.Bool if impure else None, impure=impure)
 
         ctx.remove_alias(arg.arg)
         pos = self.to_position(node, ctx)

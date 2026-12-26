@@ -1630,13 +1630,10 @@ class ExpressionTranslator(CommonTranslator):
         all_pure = True
         for value in node.values:
             typ = self.get_type(value, ctx)
-            old_target = self._target_type
-            # Translate expression to its original type, but with boolean
-            # subexpressions.
-            self._target_type = self.viper.Bool
+            # Translate expression to its original type; an operand that is an
+            # and/or or a conditional gets the target type of this expression.
             statements_part, expression_part = self._translate_only(
                 value, ctx, impure)
-            self._target_type = old_target
             # Get a version that is converted to a boolean. Unless we have
             # something impure.
             if self._is_pure(expression_part):
@@ -1674,8 +1671,9 @@ class ExpressionTranslator(CommonTranslator):
             join_expressions(operator, bool_parts[:i + 1])
             for i in range(len(bool_parts))
             ]
-        # If this is not an assertion (i.e. all parts are pure and there are non-boolean operands)
-        if all_pure and not all_bool:
+        # Whether the value is used, not only its truth, and there are non-boolean operands
+        value_used = all_pure and not all_bool and self._target_type != self.viper.Bool
+        if value_used:
             # Instead of using Viper's And and Or, create an expression like
             # bool(lhs) ? lhs : rhs (or the other way round for Or).
             if isinstance(node.op, ast.And):
@@ -1707,7 +1705,7 @@ class ExpressionTranslator(CommonTranslator):
                 if_stmt = self.viper.If(cond, then_block, else_block,
                                         position, info)
                 statements.append(if_stmt)
-        if all_pure and not all_bool:
+        if value_used:
             res_val = joined_expression_parts[-1]
         else:
             res_val = joined_bool_parts[-1]

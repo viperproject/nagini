@@ -1487,7 +1487,9 @@ class CallTranslator(CommonTranslator):
                 return self.translate_contractfunc_call(node, ctx, impure)
         elif isinstance(node.func, ast.Call):
             if get_func_name(node.func) == 'IOExists':
-                return self.translate_expr(node.args[0].body, ctx, impure=impure)
+                return self.translate_expr(node.args[0].body, ctx,
+                                           target_type=self.viper.Bool if impure else None,
+                                           impure=impure)
         if self._is_cls_call(node, ctx):
             return self._translate_cls_call(node, ctx)
         elif isinstance(self.get_target(node, ctx), PythonIOOperation):

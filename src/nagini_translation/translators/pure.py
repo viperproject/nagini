@@ -457,7 +457,8 @@ class PureTranslator(CommonTranslator):
                 matched.pattern, ctx.var_aliases[matched.subj_sil_name].ref(),
                 matched.subj_type, matched.match_node.subject, matched.match_node, ctx)
         else:
-            stmt, val = self.translate_expr(wrapper.expr, ctx)
+            target_type = wrapper.var.decl.typ() if isinstance(wrapper, AssignWrapper) else None
+            stmt, val = self.translate_expr(wrapper.expr, ctx, target_type=target_type)
         if stmt:
             raise InvalidProgramException(wrapper.node, 'purity.violated')
         return val
