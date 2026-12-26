@@ -29,10 +29,11 @@ import uuid
 
 from concurrent.futures import ThreadPoolExecutor
 from inspect import getdoc, signature
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
 from nagini_translation.lib import config
@@ -266,20 +267,21 @@ def _slim_debug(result: dict) -> dict:
         break  # nothing left to shrink (oversize is outside the payloads)
     return result
 
-# The parameters of the verify tools that plain tools do not list: under
-# --plain-diagnostics the tools' schemas lack them and their descriptions the
-# paragraphs that name them or a verifier budget (HIDDEN_TERMS). A call that
-# passes one all the same has it taken.
-HIDDEN_PARAMS = ('counterexample', 'include_viper', 'translate_only', 'viper_args')
-HIDDEN_TERMS = tuple('`{}`'.format(name) for name in HIDDEN_PARAMS) + ('--timeout',)
+# What --plain-diagnostics leaves out of the verify tools' schemas and
+# descriptions: parameters and, of the results, `members`.
+PLAIN_HIDDEN = ('counterexample', 'include_viper', 'translate_only', 'members')
+
+ViperArgs = Annotated[Optional[List[str]], Field(
+    description='Extra command-line arguments for the Viper backend.')]
 
 
 def _plain_tool(tool):
-    """`tool` with HIDDEN_PARAMS out of its schema and without the paragraphs
-    naming HIDDEN_TERMS."""
+    """`tool` without the parameters in PLAIN_HIDDEN in its schema and without
+    the paragraphs of its description that name an entry of PLAIN_HIDDEN. A call
+    that passes such a parameter all the same has it taken."""
     sig = signature(tool)
     params = [p.replace(annotation=SkipJsonSchema[p.annotation])
-              if name in HIDDEN_PARAMS else p for name, p in sig.parameters.items()]
+              if name in PLAIN_HIDDEN else p for name, p in sig.parameters.items()]
 
     async def plain(**kwargs):
         return await tool(**kwargs)
@@ -289,7 +291,7 @@ def _plain_tool(tool):
     plain.__annotations__ = {p.name: p.annotation for p in params}
     plain.__doc__ = '\n\n'.join(
         para for para in getdoc(tool).split('\n\n')
-        if not any(term in para for term in HIDDEN_TERMS))
+        if not any('`{}`'.format(name) in para for name in PLAIN_HIDDEN))
     return plain
 
 
@@ -312,11 +314,8 @@ OVERLONG_REFUSAL = (
 
 def _refuse_overlong(viper_args):
     """Refuse a call whose `viper_args` ask for a --timeout the client's
-    tool-call limit (TOOL_TIMEOUT_ENV) cannot hold with the hard-wall grace.
-    Not with plain diagnostics, where the client's own error is what a caller
-    gets."""
-    if config.plain_diagnostics or not any(
-            arg.split('=')[0] == '--timeout' for arg in viper_args or ()):
+    tool-call limit (TOOL_TIMEOUT_ENV) cannot hold with the hard-wall grace."""
+    if not any(arg.split('=')[0] == '--timeout' for arg in viper_args or ()):
         return
     try:
         limit = int(os.environ[TOOL_TIMEOUT_ENV]) // 1000 - HARD_DEADLINE_GRACE
@@ -353,7 +352,7 @@ async def verify_file(path: str, methods: Optional[List[str]] = None,
                       counterexample: bool = False,
                       ignore_global: bool = False,
                       base_dir: Optional[str] = None,
-                      viper_args: Optional[List[str]] = None,
+                      viper_args: ViperArgs = None,
                       include_viper: bool = False,
                       translate_only: bool = False,
                       job_token: Optional[str] = None,
@@ -383,22 +382,16 @@ async def verify_file(path: str, methods: Optional[List[str]] = None,
     allow precisely cancelling this run via the `cancel` tool. Multiple
     verifications may run concurrently.
 
-    `viper_args` are extra command-line arguments passed to the Viper backend
-    (the CLI's `--viper-arg`, as a list); they override same-named backend
-    defaults, and a rejected command line is reported as an
-    `invalid.viper.args` diagnostic. A verification whose `viper_args` differ
-    from those of the verifications already running is refused.
     `translate_only` stops after translation
     (mypy + Nagini-to-Viper): fast validity check that the file is a
     well-formed Nagini program; no proof obligations are checked.
 
-    For example, `viper_args=["--timeout=60"]` sets a per-run verification
-    timeout in seconds. A prover that runs past its memory limit is a crash:
-    a `verifier.crashed` diagnostic saying so. A run that
-    such a timeout or a backend crash ended also returns `members`, for each
-    member it was to verify how far it got (`passed`, `failed`, `inFlight`:
-    started and unfinished, `notStarted`), and the errors of the members that
-    failed before it beside the `TimeoutOccurred` diagnostic.
+    A prover that runs past its memory limit is a crash: a `verifier.crashed`
+    diagnostic saying so. A run that its whole-run timeout or a backend crash
+    ended also returns `members`, for each member it was to verify how far it
+    got (`passed`, `failed`, `inFlight`: started and unfinished, `notStarted`),
+    and the errors of the members that failed before it beside the
+    `TimeoutOccurred` diagnostic.
 
     `counterexample` adds to each diagnostic a `counterexample`, the model of a
     failing state; `include_viper` returns the whole translated program in
@@ -417,7 +410,7 @@ async def verify_file(path: str, methods: Optional[List[str]] = None,
 @mcp.tool()
 async def verify_method(path: str, methods: List[str],
                         counterexample: bool = False,
-                        viper_args: Optional[List[str]] = None,
+                        viper_args: ViperArgs = None,
                         include_viper: bool = False,
                         translate_only: bool = False,
                         job_token: Optional[str] = None,
@@ -441,7 +434,7 @@ async def verify_method(path: str, methods: List[str],
 @mcp.tool()
 async def verify_snippet(code: str, counterexample: bool = False,
                          ignore_global: bool = False,
-                         viper_args: Optional[List[str]] = None,
+                         viper_args: ViperArgs = None,
                          include_viper: bool = False,
                          translate_only: bool = False,
                          job_token: Optional[str] = None,

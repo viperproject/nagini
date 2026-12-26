@@ -372,6 +372,7 @@ def test_configure_disable_branch_conditions_via_tool(service):
 
 
 def test_a_timeout_the_clients_limit_cannot_hold_is_refused(service, pass_src, monkeypatch):
+    mcp_server._service = service
     monkeypatch.setenv(mcp_server.TOOL_TIMEOUT_ENV, "120000")  # 60 s with the hard-wall grace
     call = lambda timeout: asyncio.run(
         mcp_server.verify_snippet(pass_src, viper_args=["--timeout=%d" % timeout]))
@@ -381,20 +382,18 @@ def test_a_timeout_the_clients_limit_cannot_hold_is_refused(service, pass_src, m
         call(0)
     assert call(60)["success"]
     assert asyncio.run(mcp_server.verify_snippet(pass_src))["success"]
-    config.plain_diagnostics = True
-    try:
-        assert call(61)["success"]
-    finally:
-        config.plain_diagnostics = False
 
 
 def test_plain_tools_hide_the_viper_level_parameters_and_take_them():
     for tool in (mcp_server.verify_file, mcp_server.verify_method, mcp_server.verify_snippet):
         full, plain = Tool.from_function(tool), Tool.from_function(mcp_server._plain_tool(tool))
         assert set(plain.parameters["properties"]) == \
-            set(full.parameters["properties"]) - set(mcp_server.HIDDEN_PARAMS)
+            set(full.parameters["properties"]) - set(mcp_server.PLAIN_HIDDEN)
+        assert "viper_args" in plain.parameters["properties"]
         assert set(plain.fn_metadata.arg_model.model_fields) == \
             set(full.fn_metadata.arg_model.model_fields)
-        assert not any(name in plain.description for name in mcp_server.HIDDEN_PARAMS)
-        assert "--timeout" not in plain.description
-    assert "--timeout" in mcp_server.verify_file.__doc__
+        assert not any(name in plain.description for name in mcp_server.PLAIN_HIDDEN)
+        # The tools name no backend argument: the skills and the README do.
+        for t in (full, plain):
+            assert not any(flag in t.description + str(t.parameters)
+                           for flag in ("--timeout", "assertTimeout", "disableCaching"))
